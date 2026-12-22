@@ -445,6 +445,7 @@ Tier : `fast`. Section de configuration : `[process]`.
 | Option | Défaut | Rôle |
 |---|---|---|
 | `temp_dirs` | `/tmp, /dev/shm, /var/tmp` | Répertoires considérés comme temporaires. Utilisés pour `exe_in_temp`, où chaque entrée devient une valeur bornée du label `dir`, et pour le contrôle du répertoire de travail des processus root. |
+| `temp_exec_allowed` | vide | Motifs glob désignant des exécutables situés dans un répertoire temporaire qu'un outil connu produit légitimement. Un chemin qui correspond est compté dans `exe_in_temp_allowed` au lieu de `exe_in_temp`. La comparaison est un `fnmatch`, donc `*` traverse aussi les séparateurs de répertoire. |
 | `allowed_exe_prefixes` | `/usr, /bin, /sbin, /opt, /snap, /srv` | Préfixes sous lesquels un binaire légitime est censé vivre. Tout le reste alimente `exe_unexpected_path`. |
 | `home_prefixes` | `/home` | Préfixes des répertoires personnels, suspects comme répertoire de travail d'un processus root. |
 | `kernel_thread_names` | `kworker, ksoftirqd, kthreadd, migration, rcu_, kdevtmpfs, kcompactd, khugepaged, kswapd, kauditd, kblockd, irq/` | Préfixes de `comm` utilisés par de vrais threads noyau. Un processus qui en porte un tout en ayant un lien `exe` lisible, ou sans descendre du PID 2, est un imposteur. |
@@ -455,6 +456,7 @@ Tier : `fast`. Section de configuration : `[process]`.
 | `inquisitor_process_exe_deleted` | — | **oui** | Processus dont l'exécutable a été supprimé du disque. |
 | `inquisitor_process_memfd_exec` | — | **oui** | Processus exécutés depuis un descripteur de fichier mémoire anonyme. |
 | `inquisitor_process_exe_in_temp` | `dir` | **oui** | Processus dont l'exécutable vit dans ce répertoire temporaire. Une série par entrée de `temp_dirs`. |
+| `inquisitor_process_exe_in_temp_allowed` | `dir` | non | Processus dont l'exécutable vit dans ce répertoire temporaire et correspond à un motif de `temp_exec_allowed`. Une série par entrée de `temp_dirs`, émise même à zéro : l'exécution exemptée reste observable au lieu de disparaître. |
 | `inquisitor_process_exe_unexpected_path` | — | **oui** | Processus dont l'exécutable vit hors des préfixes autorisés. |
 | `inquisitor_process_kernel_thread_impostor` | — | **oui** | Processus se faisant passer pour un thread noyau. |
 | `inquisitor_process_root_cwd_suspicious` | — | **oui** | Processus root travaillant depuis un répertoire temporaire ou personnel. |
