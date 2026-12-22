@@ -1,6 +1,10 @@
 # Catalogue des métriques
 
-Référence complète des séries exposées par Inquisitor. Toutes sont des gauges et portent le préfixe `inquisitor_`. Le nom exposé par un collecteur est `inquisitor_<collecteur>_<nom>` ; les métriques du runner (section [Meta](#meta-runner)) n'ont pas de segment de collecteur.
+Référence complète des séries exposées par Inquisitor. Toutes portent le préfixe `inquisitor_`. Le nom exposé par un collecteur est `inquisitor_<collecteur>_<nom>` ; les métriques du runner (section [Meta](#meta-runner)) n'ont pas de segment de collecteur.
+
+Toutes sont des gauges, à deux exceptions signalées comme telles dans le catalogue : `inquisitor_fail2ban_jail_banned_total` et `inquisitor_fail2ban_jail_failed_total` sont des counters, à interroger avec `increase()` ou `rate()`. Un counter ne peut pas porter le drapeau d'anomalie.
+
+Le détail de ce que chaque collecteur inspecte, contrôle par contrôle, est dans [COLLECTORS.md](COLLECTORS.md).
 
 ## Comment lire ce catalogue
 
@@ -150,6 +154,45 @@ Au-delà de 4 Mio, un fichier est suivi par taille et mtime plutôt que par hach
 
 ---
 
+## fail2ban
+
+Santé de la défense anti-force-brute. Ce collecteur ne lit pas les journaux, il vérifie que la contre-mesure est encore armée : une jail désactivée, une socket serveur qui ne répond plus, un filtre qui ne surveille aucun fichier et une base de bannissements effacée sont autant de préconditions à une force brute que plus rien ne ralentirait. Les échecs d'authentification eux-mêmes appartiennent à `accounts`, les empreintes des fichiers de `/etc/fail2ban` à `fim`.
+
+Les adresses bannies ne sont délibérément jamais exposées : un label par adresse serait une cardinalité non bornée, un seul scanner créant des milliers de séries qui ne meurent jamais. Le détail par adresse ne va que dans le journal, plafonné à 20 par jail. Le label `jail`, lui, est borné par `max_jails`.
+
+Tier : `slow`. Section de configuration : `[fail2ban]`.
+
+| Option | Défaut | Rôle |
+|---|---|---|
+| `fail2ban_expected` | `false` | À `true`, un service inactif ou un serveur qui ne répond pas devient une anomalie. À `false`, `service_inactive` et `server_unresponsive` ne sont pas émises du tout. |
+| `command_timeout` | `20` | Secondes accordées à chaque appel de `fail2ban-client`. Le défaut est généreux parce que `-d` rend toutes les jails, tous les filtres et toutes les actions en une fois. |
+| `max_jails` | `32` | Plafond des jails interrogées individuellement, pour qu'un hôte mal configuré ne transforme pas une collecte en centaines d'invocations. |
+| `database_path` | `/var/lib/fail2ban/fail2ban.sqlite3` | Base de bannissements dont la présence et l'âge sont relevés par `stat`. |
+
+| Métrique | Labels | Anomalie | Signification |
+|---|---|---|---|
+| `inquisitor_fail2ban_tool_unavailable` | `tool` (`systemctl`, `fail2ban-client`) | non | 1 quand l'outil n'est pas installé : la section correspondante est sautée. |
+| `inquisitor_fail2ban_query_refused` | `query` (`status`, `config`) | **oui** | 1 quand `fail2ban-client` est installé mais a refusé cette requête. Toujours émise, à 0 quand tout va bien, pour qu'un refus soit une transition et non une série qui apparaît. Non conditionnée à `fail2ban_expected` : ne pas pouvoir interroger un fail2ban installé est un problème de l'agent, pas de politique d'hôte. |
+| `inquisitor_fail2ban_service_active` | — | non | 1 quand le service fail2ban est actif. Gauge d'état, sans drapeau : un hôte sain remonterait sinon une anomalie permanente. |
+| `inquisitor_fail2ban_service_inactive` | — | **oui** | 1 quand fail2ban est attendu sur cet hôte mais n'est pas actif. Émise uniquement si `fail2ban_expected` est vrai. |
+| `inquisitor_fail2ban_server_responsive` | — | non | 1 quand le serveur fail2ban répond à un ping sur sa socket. Le service peut être `active` pendant que la socket est bloquée, d'où ce second contrôle. |
+| `inquisitor_fail2ban_server_unresponsive` | — | **oui** | 1 quand fail2ban est attendu mais que son serveur ne répond pas. Émise uniquement si `fail2ban_expected` est vrai, y compris quand `fail2ban-client` est absent. |
+| `inquisitor_fail2ban_jails_configured` | — | non | Jails actuellement configurées dans le serveur en cours d'exécution. |
+| `inquisitor_fail2ban_jails_unexpected` | — | **oui** | Jails absentes de la baseline. |
+| `inquisitor_fail2ban_jails_missing` | — | non | Jails présentes dans la baseline et qui ne sont plus configurées. Pas de drapeau d'anomalie : à alerter explicitement, c'est le signal d'une jail désactivée. |
+| `inquisitor_fail2ban_jail_banned` | `jail` | non | Adresses actuellement bannies par la jail. |
+| `inquisitor_fail2ban_jail_banned_total` | `jail` | non | **Counter.** Adresses bannies par la jail depuis le démarrage du serveur. |
+| `inquisitor_fail2ban_jail_failed` | `jail` | non | Échecs actuellement suivis par le filtre de la jail. |
+| `inquisitor_fail2ban_jail_failed_total` | `jail` | non | **Counter.** Échecs matchés par le filtre de la jail depuis le démarrage du serveur. Un `increase()` figé sur cette série dénonce un filtre qui ne reconnaît plus le format du log. |
+| `inquisitor_fail2ban_jail_file_list_missing` | `jail` | **oui** | 1 quand le filtre d'une jail en backend fichier ne surveille aucun fichier. Émise seulement si la sortie porte une clé `File list` : une jail en backend systemd n'en produit aucune. |
+| `inquisitor_fail2ban_config_changed` | — | **oui** | 1 quand la configuration effective diffère de la baseline. Seule l'empreinte de `fail2ban-client -d` est conservée : le dump contient des secrets (destinataires de mail, lignes de commande d'action) et n'est ni journalisé, ni mis en baseline, ni exposé. |
+| `inquisitor_fail2ban_database_present` | — | non | 1 quand le fichier de base de bannissements est présent. |
+| `inquisitor_fail2ban_database_age_seconds` | — | non | Secondes depuis la dernière écriture de la base de bannissements. La base n'est jamais ouverte, seulement `stat`-ée. |
+
+Les deux séries `*_total` repartent de zéro au redémarrage du serveur : interrogez-les par `increase()`, jamais par leur valeur brute.
+
+---
+
 ## kernel
 
 État du noyau et de son durcissement : les modules chargés, les bits de taint accumulés, les sysctl de sécurité appliqués, les LSM actifs, et les quelques crochets userland qu'un rootkit doit toucher pour survivre à un redémarrage. Tout est lu dans `/proc` et `/sys` : aucun binaire externe, aucun parcours de système de fichiers, aucun hachage volumineux, donc le run tient largement sous la seconde.
@@ -279,7 +322,8 @@ Tier : `fast`. Section de configuration : `[network]`.
 | `inquisitor_network_interfaces_missing` | — | non | Interfaces réseau de la baseline qui ont disparu. |
 | `inquisitor_network_firewall_rules` | — | non | Règles du ruleset nftables. |
 | `inquisitor_network_firewall_input_policy_accept` | — | non | Chaînes filter accrochées au hook input dont la politique est accept. |
-| `inquisitor_network_firewall_ruleset_changed` | — | **oui** | 1 quand le ruleset nftables diffère de la baseline. L'objet `metainfo`, qui porte la version de `nft`, est exclu de l'empreinte : une mise à jour de paquet ne doit pas déclencher ici. |
+| `inquisitor_network_firewall_set_elements` | — | non | Entrées de tous les sets nftables alimentés à l'exécution (`flags dynamic`, `flags timeout`), bannissements fail2ban compris. Sans drapeau : un bannissement est la contre-mesure qui fonctionne, pas un incident. À suivre par taux de variation. |
+| `inquisitor_network_firewall_ruleset_changed` | — | **oui** | 1 quand le ruleset nftables diffère de la baseline. L'empreinte est calculée sur un JSON normalisé : `metainfo` (version de `nft`), `counter.packets`, `counter.bytes`, `quota.used`, les `handle` de règles, tables et sets, et les `elem` des sets runtime en sont exclus. Les éléments d'un set statique, eux, restent dans l'empreinte : en retirer un est un changement de politique. |
 | `inquisitor_network_arp_entries` | — | non | Entrées de la table ARP du noyau. |
 | `inquisitor_network_default_route_present` | — | non | 1 quand l'hôte a une route par défaut. |
 | `inquisitor_network_default_route_changed` | — | **oui** | 1 quand la route par défaut (interface et passerelle) diffère de la baseline. |

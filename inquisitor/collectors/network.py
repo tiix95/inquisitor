@@ -79,6 +79,7 @@ _HELP_INTERFACES_MISSING = "Baseline network interfaces that have disappeared"
 _HELP_FIREWALL_RULES = "Rules in the nftables ruleset"
 _HELP_FIREWALL_ACCEPT = "Filter chains hooked on input whose policy is accept"
 _HELP_FIREWALL_CHANGED = "1 when the nftables ruleset differs from the baseline"
+_HELP_FIREWALL_SET_ELEMENTS = "Entries in nftables sets filled at runtime, fail2ban bans included"
 _HELP_ARP = "Entries in the kernel ARP table"
 _HELP_GATEWAY_MAC = "1 when the default gateway MAC differs from the baseline"
 _HELP_ROUTE_PRESENT = "1 when the host has a default route"
@@ -342,6 +343,11 @@ class NetworkCollector(Collector):
         accept = sum(1 for item in objects if self._is_open_input_chain(item))
         yield gauge("firewall_rules", rules, help_text=_HELP_FIREWALL_RULES)
         yield gauge("firewall_input_policy_accept", accept, help_text=_HELP_FIREWALL_ACCEPT)
+        yield gauge(
+            "firewall_set_elements",
+            self._dynamic_elements(objects),
+            help_text=_HELP_FIREWALL_SET_ELEMENTS,
+        )
         digest = sha256_text(self._ruleset_fingerprint(objects, result.stdout))
         changed = context.baseline.diff_value("firewall_ruleset", digest)
         if changed is None:
@@ -369,21 +375,97 @@ class NetworkCollector(Collector):
             return []
         return [item for item in items if isinstance(item, dict)]
 
-    @staticmethod
-    def _ruleset_fingerprint(objects: Sequence[dict[str, Any]], payload: str) -> str:
+    @classmethod
+    def _ruleset_fingerprint(cls, objects: Sequence[dict[str, Any]], payload: str) -> str:
         """Build the text whose hash identifies the ruleset.
 
         The `metainfo` object carries the nft version, which changes when
         the package is upgraded without a single rule moving; tracking it
         here would raise an alert that belongs to the `packages` collector.
+        Everything else is normalised by `_normalise` first, so the hash
+        answers "did the filtering change" and not "did a packet arrive".
         """
         if not objects:
             return payload
-        kept = [item for item in objects if "metainfo" not in item]
+        kept = [cls._normalise(item) for item in objects if "metainfo" not in item]
         try:
             return dumps(kept, sort_keys=True)
         except (TypeError, ValueError):
             return payload
+
+    @classmethod
+    def _normalise(cls, value: Any) -> Any:
+        """Remove from the nft JSON the values that move on their own.
+
+        Three kinds of noise would otherwise be hashed as if they were
+        rules. Counters and quotas advance with traffic. Rule and set
+        handles are renumbered by any `nft -f` reload, which replaces an
+        identical ruleset with identical rules under new handles. Entries
+        of a runtime set are bans and timed allowances, fail2ban's above
+        all: one ban after the baseline would pin firewall_ruleset_changed
+        to 1 until the next baseline, which is indistinguishable from
+        having no check at all. The structure stays hashed, so an added
+        rule, a changed policy or a new static set is still caught.
+        """
+        if isinstance(value, dict):
+            normalised: dict[str, Any] = {}
+            for key, item in value.items():
+                if key == "handle":
+                    continue
+                normalised[key] = cls._normalise(cls._stabilise(key, item))
+            return normalised
+        if isinstance(value, list):
+            return [cls._normalise(entry) for entry in value]
+        return value
+
+    @classmethod
+    def _stabilise(cls, key: str, item: Any) -> Any:
+        """Blank the volatile members of a counter, a quota or a runtime set."""
+        if not isinstance(item, dict):
+            return item
+        if key == "counter":
+            return {name: 0 if name in ("packets", "bytes") else value
+                    for name, value in item.items()}
+        if key == "quota":
+            return {name: 0 if name == "used" else value for name, value in item.items()}
+        if key == "set" and cls._is_runtime_set(item):
+            return {name: value for name, value in item.items() if name != "elem"}
+        return item
+
+    @staticmethod
+    def _is_runtime_set(body: Mapping[str, Any]) -> bool:
+        """Tell a set filled by a daemon from one written by the administrator.
+
+        A dynamic or timeout flagged set is the shape fail2ban, sshguard and
+        nft's own `add element` workflows use. A plain set, an allowlist of
+        management addresses for instance, is part of the policy: its
+        entries stay in the hash, because removing one is a policy change.
+        """
+        flags = body.get("flags")
+        if isinstance(flags, list) and any(
+            flag in ("dynamic", "timeout") for flag in flags
+        ):
+            return True
+        return "timeout" in body
+
+    @classmethod
+    def _dynamic_elements(cls, objects: Sequence[dict[str, Any]]) -> int:
+        """Count the entries of every runtime set, bans included.
+
+        Exposed without an anomaly flag on purpose: a ban is fail2ban doing
+        its job, not an incident. It stays visible so a sudden surge, or a
+        count that drops to zero because the daemon was silenced, can be
+        alerted on by rate of change rather than by presence.
+        """
+        total = 0
+        for item in objects:
+            body = item.get("set")
+            if not isinstance(body, dict) or not cls._is_runtime_set(body):
+                continue
+            elements = body.get("elem")
+            if isinstance(elements, list):
+                total += len(elements)
+        return total
 
     @staticmethod
     def _is_open_input_chain(item: Mapping[str, Any]) -> bool:

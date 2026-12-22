@@ -12,6 +12,7 @@ from importlib import import_module
 #: Modules loaded by load_collectors(), in no particular order.
 COLLECTOR_MODULES: tuple[str, ...] = (
     "accounts",
+    "fail2ban",
     "fim",
     "kernel",
     "logs",

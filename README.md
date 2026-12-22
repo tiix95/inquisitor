@@ -6,26 +6,27 @@ Agent HIDS (détection d'intrusion sur hôte) livré en paquet Debian : il inspe
 
 Inquisitor n'ouvre aucun port et ne fait tourner aucun démon réseau. Il est invoqué par des timers systemd, écrit un fichier `.prom` par collecteur dans `/var/lib/prometheus/node-exporter`, puis se termine. C'est `node_exporter` qui expose ces fichiers lors du scrape.
 
-- **8 collecteurs**, chacun avec son propre espace de noms et son propre fichier `.prom`.
+- **9 collecteurs**, chacun avec son propre espace de noms et son propre fichier `.prom`.
 - **3 cadences** (`fast`, `slow`, `daily`), une par timer systemd, selon le coût du collecteur.
 - **Détection pilotée par baseline** : l'état de confiance de l'hôte est capturé une fois, et tout écart reste visible jusqu'à ce qu'un administrateur l'accepte.
 - Toutes les métriques sont préfixées `inquisitor_`. Le préfixe est garanti par construction : un collecteur ne l'écrit jamais lui-même.
 - Écriture atomique : chaque `.prom` est écrit dans un fichier temporaire du même répertoire puis renommé, de sorte qu'un scrape concurrent voit l'ancien fichier ou le nouveau, jamais un fichier partiel.
 
-## Les 8 collecteurs
+## Les 9 collecteurs
 
 | Collecteur | Tier | Ce qu'il surveille | Métriques (ordre de grandeur) |
 |---|---|---|---|
 | `accounts` | slow | Base des comptes, clés SSH autorisées, droits sudo, fenêtre d'authentification SSH, sessions ouvertes | ~27 |
+| `fail2ban` | slow | État du service et du serveur, inventaire des jails, bannissements et échecs par jail, configuration effective, base de bannissements | ~17 |
 | `fim` | daily | Hachage des fichiers de configuration critiques, inventaire setuid/setgid, permissions dangereuses, fichiers orphelins, exécutables dans les répertoires temporaires | ~17 |
 | `kernel` | fast | Modules chargés, bits de taint, sysctl de sécurité, LSM, lockdown, `ld.so.preload`, pins BPF, kprobes | ~31 |
 | `logs` | slow | Taille et inode des journaux, état de journald, sous-système d'audit, services de journalisation, permissions de `/var/log` | ~23 |
-| `network` | fast | Sockets en écoute, connexions établies, interfaces et mode promiscuous, ruleset nftables, route par défaut et MAC de la passerelle | ~18 |
+| `network` | fast | Sockets en écoute, connexions établies, interfaces et mode promiscuous, ruleset nftables, route par défaut et MAC de la passerelle | ~19 |
 | `packages` | daily | Provenance dpkg, fichiers empaquetés modifiés, binaires sans paquet, inventaire, mises à jour de sécurité en attente, dépôts | ~19 |
 | `persistence` | slow | Unités systemd et timers, unités utilisateur et linger, cron et at, init shell, hooks de boot et udev, images de boot, conteneurs privilégiés | ~24 |
 | `process` | fast | Binaires supprimés ou exécutés depuis la mémoire, exécution hors des préfixes autorisés, faux threads noyau, cwd suspect d'un processus root, traçage inattendu | ~13 |
 
-Le catalogue complet, métrique par métrique, est dans [docs/METRICS.md](docs/METRICS.md).
+Le catalogue complet, métrique par métrique, est dans [docs/METRICS.md](docs/METRICS.md). Le détail de ce que chaque collecteur inspecte, contrôle par contrôle, est dans [docs/COLLECTORS.md](docs/COLLECTORS.md).
 
 ## Les trois cadences
 
@@ -35,7 +36,7 @@ Le catalogue complet, métrique par métrique, est dans [docs/METRICS.md](docs/M
 | `slow` | `inquisitor-slow.timer` | 5 minutes (`OnUnitActiveSec=5min`, démarrage à `OnBootSec=3min`) |
 | `daily` | `inquisitor-daily.timer` | quotidien (`OnCalendar=daily`, `Persistent=true`) |
 
-Le découpage suit le coût du collecteur, pas l'importance du signal. `kernel`, `network` et `process` lisent `/proc` et `/sys` ou interrogent le noyau : le run tient sous la seconde, donc il peut tourner chaque minute. `accounts`, `logs` et `persistence` lancent des commandes externes (`getent`, `journalctl`, `systemctl`) et hachent quelques centaines de fichiers : cinq minutes suffisent. `fim` et `packages` parcourent le système de fichiers et lancent `dpkg -V`, ce qui se compte en minutes de lecture disque : une fois par jour.
+Le découpage suit le coût du collecteur, pas l'importance du signal. `kernel`, `network` et `process` lisent `/proc` et `/sys` ou interrogent le noyau : le run tient sous la seconde, donc il peut tourner chaque minute. `accounts`, `fail2ban`, `logs` et `persistence` lancent des commandes externes (`getent`, `journalctl`, `systemctl`, `fail2ban-client`) et hachent quelques centaines de fichiers : cinq minutes suffisent. `fim` et `packages` parcourent le système de fichiers et lancent `dpkg -V`, ce qui se compte en minutes de lecture disque : une fois par jour.
 
 Les trois tiers partagent la même unité modèle, `inquisitor@.service`, instanciée par le nom du tier (`inquisitor@fast.service`).
 
@@ -67,7 +68,7 @@ Dépendances déclarées par le paquet :
 |---|---|
 | `Depends` | `python3` (>= 3.11), `systemd` |
 | `Recommends` | `prometheus-node-exporter`, `iproute2`, `nftables` |
-| `Suggests` | `auditd` |
+| `Suggests` | `auditd`, `fail2ban` |
 
 Le postinst :
 
@@ -103,7 +104,7 @@ Deux façons de désactiver un collecteur, équivalentes :
 
 Désactiver un collecteur **supprime son fichier `.prom` au run suivant**. Sans cela, `node_exporter` continuerait de servir ses dernières valeurs comme si elles étaient fraîches, et une métrique périmée est pire qu'une métrique absente. Seuls les fichiers appartenant à un collecteur enregistré sont touchés.
 
-La référence faisant foi pour une option est le docstring en tête de `inquisitor/collectors/<nom>.py`, repris dans [docs/METRICS.md](docs/METRICS.md).
+La référence faisant foi pour une option est le docstring en tête de `inquisitor/collectors/<nom>.py`, repris dans [docs/METRICS.md](docs/METRICS.md) et dans [docs/COLLECTORS.md](docs/COLLECTORS.md).
 
 ## Pourquoi l'agent tourne en root
 
@@ -209,4 +210,5 @@ Le projet n'a **aucune dépendance hors bibliothèque standard Python**. C'est u
 - **Détection d'orphelins de `fim`.** Elle ne connaît que `/etc/passwd` et `/etc/group`. Sur un hôte LDAP ou SSSD, chaque fichier appartenant à un compte annuaire paraît orphelin : mettez `check_orphans = false` dans la section `[fim]`, le compteur reste alors à 0 plutôt que de signaler un faux positif permanent.
 - **`logs` ne garde pas de baseline.** Il expose la taille et l'inode de chaque fichier surveillé ; c'est la règle d'alerting qui détecte la troncature, par un delta négatif de `inquisitor_logs_file_size_bytes` à inode constant. Une rotation ordinaire, elle, remet la taille à zéro *avec* un nouvel inode.
 - **`packages` ne compte pas les fichiers `missing` de dpkg par défaut** (`include_missing = false`) : un hôte avec des règles `path-exclude`, ce qui inclut toute image de conteneur et toute installation minbase, en a des milliers de légitimes. Le compte reste visible dans `inquisitor_packages_dpkg_missing_files`, sans marqueur d'anomalie.
+- **`fail2ban` est muet par défaut sur un fail2ban mort.** `fail2ban_expected` vaut `false`, parce que la plupart des hôtes ne font pas tourner fail2ban et qu'un contrôle qui alerte partout est un contrôle que tout le monde ignore. Conséquence : tant que l'option n'est pas passée à `true` dans la section `[fail2ban]`, un service arrêté ou un serveur bloqué ne remonte qu'un `inquisitor_fail2ban_tool_unavailable`, sans anomalie, et reste indiscernable d'un hôte où fail2ban n'a jamais été installé. Activez-la sur les hôtes où fail2ban fait partie de la défense. Dans le même esprit, `inquisitor_fail2ban_jails_missing` ne porte pas de drapeau d'anomalie : une jail disparue demande une règle d'alerting explicite.
 - **Changer `auth_window` (`accounts`) ou `event_window` (`logs`) déplace la valeur du label `window`** porté par les métriques `*_recent`. Toute requête ou règle qui filtre sur ce label doit être mise à jour en même temps ; gardez la valeur alignée entre les hôtes d'un même parc.
