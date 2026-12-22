@@ -1,0 +1,22 @@
+# Build artefacts
+build/
+dist/
+*.deb
+*.buildinfo
+*.changes
+*.ddeb
+
+# Debian packaging leftovers
+debian/inquisitor/
+debian/.debhelper/
+debian/files
+debian/debhelper-build-stamp
+debian/*.substvars
+debian/*.debhelper.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.mypy_cache/
+.pytest_cache/

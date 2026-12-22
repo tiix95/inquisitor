@@ -1,0 +1,39 @@
+#!/bin/sh
+set -e
+
+PACKAGE="inquisitor"
+STATE_DIR="/var/lib/${PACKAGE}"
+TEXTFILE_DIR="/var/lib/prometheus/node-exporter"
+
+remove_metrics() {
+    # Leaving the .prom files behind would keep node_exporter serving the last
+    # values for ever, which reads as "the host is fine" while nothing watches
+    # it any more.
+    rm -f "${TEXTFILE_DIR}"/inquisitor_*.prom
+}
+
+case "$1" in
+    remove)
+        remove_metrics
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload || true
+        fi
+        ;;
+
+    purge)
+        remove_metrics
+        rm -rf "${STATE_DIR}"
+        rm -rf "/etc/${PACKAGE}"
+        ;;
+
+    upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+        ;;
+
+    *)
+        echo "postrm called with unknown argument: $1" >&2
+        exit 1
+        ;;
+esac
+
+#DEBHELPER#
+exit 0

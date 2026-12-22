@@ -1,0 +1,35 @@
+# Tooling configuration only. Inquisitor is not installed with pip: it is
+# shipped as a Debian package that drops the module in dist-packages, so no
+# build-system section is declared on purpose.
+
+[tool.pylint.main]
+py-version = "3.11"
+recursive = true
+ignore-paths = ["^build/.*$", "^\\.venv/.*$"]
+
+[tool.pylint.format]
+max-line-length = 100
+
+[tool.pylint."messages control"]
+disable = [
+    "too-few-public-methods",
+    "too-many-return-statements",
+    "too-many-branches",
+    "too-many-locals",
+    "duplicate-code",
+]
+
+[tool.pylint.design]
+max-statements = 80
+max-args = 8
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+disallow_any_explicit = false
+exclude = ["^build/", "^\\.venv/"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

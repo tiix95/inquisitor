@@ -1,0 +1,11 @@
+inquisitor (0.1.0) unstable; urgency=medium
+
+  * Initial release: baseline driven host intrusion detection agent writing
+    Prometheus textfile metrics.
+  * Eight collectors across three tiers: kernel, process and network every
+    minute; accounts, logs and persistence every five minutes; file integrity
+    and package provenance once a day.
+  * Agent health exposed alongside the findings, so a silent agent is
+    distinguishable from a quiet host.
+
+ -- tiix <contact@tiix.wtf>  Tue, 22 Dec 2026 11:44:23 +0100

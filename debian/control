@@ -1,0 +1,31 @@
+Source: inquisitor
+Section: admin
+Priority: optional
+Maintainer: tiix <contact@tiix.wtf>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: inquisitor
+Architecture: all
+Depends: ${misc:Depends},
+         python3 (>= 3.11),
+         systemd
+Recommends: prometheus-node-exporter,
+            iproute2,
+            nftables
+Suggests: auditd
+Description: host intrusion detection agent exposing Prometheus metrics
+ Inquisitor inspects the host it runs on and writes the result as Prometheus
+ textfile metrics, read by the node_exporter textfile collector. Every metric
+ is prefixed with inquisitor_.
+ .
+ It watches file integrity and setuid inventory, kernel modules and security
+ sysctl drift, suspicious process execution, listening sockets and firewall
+ state, accounts and SSH keys, boot and scheduled execution persistence, log
+ tampering and audit health, and package provenance.
+ .
+ Detection is baseline driven: the trusted state of the host is captured once
+ with "inquisitor baseline" and is never refreshed by a collection run, so a
+ change made after the capture stays visible until an administrator accepts
+ it.

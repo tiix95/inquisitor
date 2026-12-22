@@ -1,0 +1,10 @@
+#!/bin/sh
+# Wrapper invoked by inquisitor@<tier>.service.
+# The tier is passed by the unit instance name; "all" is a safe fallback.
+set -eu
+tier="${1:-all}"
+# No --verbose: findings are logged at warning level and always reach the
+# journal, while the informational lines (such as "no baseline yet") would
+# repeat every minute on the fast tier for no benefit. Run the command by
+# hand with --verbose to see them.
+exec python3 -I -m inquisitor run --tier "${tier}"

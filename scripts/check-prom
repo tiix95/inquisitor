@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Validate the .prom files produced by Inquisitor.
+
+node_exporter reads every file in its textfile directory as one exposition,
+so a duplicate series or a metric name declared with two different HELP
+strings makes it reject the whole scrape. This checker is what stands
+between a collector change and that silent breakage.
+
+Usage: scripts/check-prom <directory> [...]
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from re import compile as re_compile
+from sys import argv, exit as sys_exit
+
+PREFIX = "inquisitor_"
+_SAMPLE = re_compile(r"^(?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)(?P<labels>\{.*\})? (?P<value>.+)$")
+
+
+def check_directory(directory: Path) -> list[str]:
+    """Return the problems found in one textfile directory."""
+    problems: list[str] = []
+    helps: dict[str, tuple[str, Path]] = {}
+    types: dict[str, tuple[str, Path]] = {}
+    series: dict[str, Path] = {}
+    declared: set[str] = set()
+    samples = 0
+
+    for path in sorted(directory.glob("*.prom")):
+        for number, line in enumerate(path.read_text(encoding="ascii").splitlines(), 1):
+            where = f"{path.name}:{number}"
+            if not line:
+                continue
+            if line.startswith("# HELP ") or line.startswith("# TYPE "):
+                kind, _, rest = line[2:].partition(" ")
+                name, _, text = rest.partition(" ")
+                table = helps if kind == "HELP" else types
+                if kind == "TYPE":
+                    declared.add(name)
+                known = table.get(name)
+                if known is not None and known[0] != text:
+                    problems.append(
+                        f"{where}: {name} redeclares {kind} differently than in "
+                        f"{known[1].name} ({text!r} vs {known[0]!r})"
+                    )
+                table.setdefault(name, (text, path))
+                continue
+            if line.startswith("#"):
+                continue
+
+            match = _SAMPLE.match(line)
+            if match is None:
+                problems.append(f"{where}: unparsable sample: {line!r}")
+                continue
+            samples += 1
+            name = match.group("name")
+            if not name.startswith(PREFIX):
+                problems.append(f"{where}: {name} does not start with {PREFIX!r}")
+            if name not in declared:
+                problems.append(f"{where}: {name} has no TYPE line")
+            try:
+                float(match.group("value"))
+            except ValueError:
+                value = match.group("value")
+                if value not in {"NaN", "+Inf", "-Inf"}:
+                    problems.append(f"{where}: {name} has a non numeric value {value!r}")
+            key = name + (match.group("labels") or "")
+            previous = series.get(key)
+            if previous is not None:
+                problems.append(
+                    f"{where}: duplicate series {key}, already in {previous.name}"
+                )
+            series[key] = path
+
+    print(f"{directory}: {samples} samples, {len(series)} distinct series")
+    return problems
+
+
+def main(arguments: list[str]) -> int:
+    """Check every directory given on the command line."""
+    if not arguments:
+        print(__doc__)
+        return 2
+    problems: list[str] = []
+    for name in arguments:
+        directory = Path(name)
+        if not directory.is_dir():
+            problems.append(f"{directory}: not a directory")
+            continue
+        problems.extend(check_directory(directory))
+    for problem in problems:
+        print(f"FAIL {problem}")
+    print("OK" if not problems else f"{len(problems)} problem(s)")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys_exit(main(argv[1:]))

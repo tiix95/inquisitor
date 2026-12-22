@@ -1,0 +1,302 @@
+# Prometheus alerting rules for Inquisitor.
+#
+# Two groups, and the order matters when you triage: the agent must be known
+# to be alive before any "no finding" is read as "nothing happened". A silent
+# Inquisitor and a clean host produce the same dashboard, which is why the
+# health group exists.
+#
+# Install as /etc/prometheus/rules/inquisitor.rules.yml and reload Prometheus.
+# A copy ships in /usr/share/inquisitor/alerts/.
+
+groups:
+  - name: inquisitor-health
+    rules:
+      # A .prom file is served by node_exporter until something overwrites it,
+      # so a dead agent keeps publishing its last, reassuring values for ever.
+      # Only the run timestamp exposes that, hence one rule per tier.
+      - alert: InquisitorFastCollectorStale
+        expr: time() - inquisitor_collector_last_run_timestamp_seconds{tier="fast"} > 300
+        labels:
+          severity: critical
+        annotations:
+          summary: "Inquisitor fast collector {{ $labels.collector }} has not run for 5 minutes"
+          description: >-
+            The one minute tier on {{ $labels.instance }} is silent. Its last
+            published values are stale and must not be read as a clean host.
+            Check inquisitor-fast.timer.
+
+      - alert: InquisitorSlowCollectorStale
+        expr: time() - inquisitor_collector_last_run_timestamp_seconds{tier="slow"} > 1800
+        labels:
+          severity: warning
+        annotations:
+          summary: "Inquisitor slow collector {{ $labels.collector }} has not run for 30 minutes"
+          description: "Check inquisitor-slow.timer on {{ $labels.instance }}."
+
+      - alert: InquisitorDailyCollectorStale
+        expr: time() - inquisitor_collector_last_run_timestamp_seconds{tier="daily"} > 172800
+        labels:
+          severity: warning
+        annotations:
+          summary: "Inquisitor daily collector {{ $labels.collector }} has not run for two days"
+          description: "Check inquisitor-daily.timer on {{ $labels.instance }}."
+
+      - alert: InquisitorCollectorFailing
+        expr: inquisitor_collector_success == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Inquisitor collector {{ $labels.collector }} is failing"
+          description: >-
+            The collector raised on its last run, so its findings are missing
+            entirely rather than zero. See journalctl -u inquisitor@{{ $labels.tier }}.
+
+      # Without a baseline every comparison stays silent by design, so this is
+      # not cosmetic: the host is only half watched until it is captured.
+      - alert: InquisitorNoBaseline
+        expr: inquisitor_baseline_present == 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Inquisitor has no baseline for {{ $labels.collector }}"
+          description: >-
+            Run "inquisitor baseline" on {{ $labels.instance }} once the host
+            is known to be in a trusted state. Until then every unexpected
+            change on this collector goes unreported.
+
+      - alert: InquisitorProcessVisibilityDegraded
+        expr: >-
+          inquisitor_process_exe_unreadable
+            / clamp_min(inquisitor_process_processes_total, 1) > 0.5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Inquisitor cannot read most process executables"
+          description: >-
+            More than half the processes on {{ $labels.instance }} have an
+            unreadable exe link, so exe_deleted and memfd_exec are blind. The
+            agent is most likely not running with the capabilities it needs.
+
+  - name: inquisitor-findings
+    rules:
+      # The strongest signals first: each of these is hard to produce by
+      # accident and worth waking someone up for.
+      - alert: InquisitorKernelModuleUnexpected
+        expr: inquisitor_kernel_modules_unexpected > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} unexpected kernel module(s) loaded"
+          description: >-
+            A module absent from the baseline is loaded on {{ $labels.instance }}.
+            Names are in the journal of the fast tier.
+
+      - alert: InquisitorMemfdExecution
+        expr: inquisitor_process_memfd_exec > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} process(es) executing from anonymous memory"
+          description: >-
+            Execution from a memfd leaves nothing on disk. Legitimate software
+            almost never does this.
+
+      - alert: InquisitorDeletedBinaryRunning
+        expr: inquisitor_process_exe_deleted > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} process(es) running a deleted executable"
+          description: >-
+            Expected briefly after a package upgrade, which is why this waits
+            ten minutes. Sustained, it is a binary that removed itself.
+
+      - alert: InquisitorLoaderPreloadSet
+        expr: inquisitor_kernel_preload_entries > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Libraries are forced into every process on this host"
+          description: "/etc/ld.so.preload is not empty on {{ $labels.instance }}."
+
+      - alert: InquisitorNewSuidBinary
+        expr: inquisitor_fim_suid_unexpected > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} new setuid or setgid binary/binaries"
+          description: >-
+            A setuid file absent from the baseline appeared on
+            {{ $labels.instance }}. One of the clearest escalation signals
+            there is.
+
+      - alert: InquisitorRootAccountAdded
+        expr: inquisitor_accounts_uid0_extra > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} account(s) with UID 0 besides root"
+
+      - alert: InquisitorEmptyPasswordAccount
+        expr: inquisitor_accounts_empty_password_accounts > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} account(s) with an empty password"
+
+      # Log tampering: the size dropped while the inode stayed the same, so it
+      # was truncated in place rather than rotated.
+      - alert: InquisitorLogTruncated
+        expr: >-
+          delta(inquisitor_logs_file_size_bytes[15m]) < 0
+            and changes(inquisitor_logs_file_inode[15m]) == 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.file }} was truncated in place"
+          description: >-
+            The file shrank without being rotated on {{ $labels.instance }},
+            which is what erasing traces looks like.
+
+      - alert: InquisitorCriticalFileChanged
+        expr: inquisitor_fim_files_mismatch_total > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} watched critical file(s) changed"
+          description: >-
+            Accept the change with "inquisitor baseline" once reviewed, or
+            investigate. Paths are in the journal of the daily tier.
+
+      - alert: InquisitorCriticalFileMissing
+        expr: inquisitor_fim_files_missing > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} watched critical file(s) disappeared"
+
+      - alert: InquisitorSshKeyAdded
+        expr: inquisitor_accounts_ssh_authorized_keys_unexpected > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} unexpected authorized SSH key(s)"
+          description: >-
+            Adding a key to authorized_keys is the most common persistence
+            mechanism on a Linux host.
+
+      - alert: InquisitorSudoRulesChanged
+        expr: >-
+          inquisitor_accounts_sudo_nopasswd_rules_changed > 0
+            or inquisitor_accounts_sudoers_unexpected > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Administrative rights changed on this host"
+
+      - alert: InquisitorUnexpectedListener
+        expr: inquisitor_network_listen_unexpected > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} unexpected listening endpoint(s)"
+
+      - alert: InquisitorFirewallRulesetChanged
+        expr: inquisitor_network_firewall_ruleset_changed > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The nftables ruleset differs from the baseline"
+
+      - alert: InquisitorPersistenceChanged
+        expr: >-
+          inquisitor_persistence_units_unexpected > 0
+            or inquisitor_persistence_cron_unexpected > 0
+            or inquisitor_persistence_shell_init_changed > 0
+            or inquisitor_persistence_boot_hooks_changed > 0
+            or inquisitor_persistence_user_units_unexpected > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "An execution entry point changed on this host"
+          description: >-
+            A unit, a cron entry, a shell init file or a boot hook was added
+            or modified on {{ $labels.instance }}: that is how code is made to
+            come back after a reboot.
+
+      - alert: InquisitorPackagedFileModified
+        expr: inquisitor_packages_dpkg_modified_files > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} packaged file(s) no longer match dpkg"
+
+      - alert: InquisitorPrivilegedContainer
+        expr: inquisitor_persistence_containers_privileged > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} privileged container(s) running"
+
+      - alert: InquisitorAuditDisabled
+        expr: inquisitor_logs_audit_disabled > 0 or inquisitor_logs_audit_missing > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The audit subsystem is not collecting on this host"
+
+      - alert: InquisitorLoggingServiceInactive
+        expr: inquisitor_logs_logging_services_inactive > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} expected logging service(s) are not running"
+
+      - alert: InquisitorKernelOops
+        expr: inquisitor_logs_kernel_oops_recent > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kernel oops, BUG or panic reported in the last window"
+
+      - alert: InquisitorSecurityHardeningDrift
+        expr: >-
+          inquisitor_kernel_sysctl_unexpected > 0
+            or inquisitor_kernel_lsm_missing > 0
+            or inquisitor_kernel_taint_dangerous > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kernel hardening differs from the expected configuration"
+
+      - alert: InquisitorBruteForce
+        expr: inquisitor_accounts_auth_failures_recent > 100
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $value }} SSH authentication failures in the last window"
+          description: >-
+            Background noise on an exposed host. Correlate with
+            inquisitor_accounts_auth_accepted_recent before acting.
+
+      # Catch-all, so a finding added by a future collector is never silent
+      # just because nobody wrote its rule yet. Keep it at info and let the
+      # specific rules above carry the real severity.
+      - alert: InquisitorAnomalyReported
+        expr: inquisitor_collector_anomalies > 0
+        for: 30m
+        labels:
+          severity: info
+        annotations:
+          summary: "Inquisitor {{ $labels.collector }} reports {{ $value }} anomaly/anomalies"
+          description: >-
+            Aggregated count for the collector. Look at its individual
+            metrics, and at the journal of the {{ $labels.tier }} tier, for
+            what is actually flagged.

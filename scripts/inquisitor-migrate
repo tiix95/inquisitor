@@ -1,0 +1,65 @@
+#!/bin/sh
+# Migrate the Inquisitor baseline store to the current schema.
+#
+# Baselines are plain JSON files carrying a "schema" field. This script is
+# called from the Debian postinst and can be run by hand at any time; it is
+# idempotent and never deletes a baseline, it only moves one aside when it
+# cannot be migrated.
+set -eu
+
+BASELINE_DIR="${1:-/var/lib/inquisitor/baseline}"
+CURRENT_SCHEMA=1
+
+log() {
+    echo "inquisitor-migrate: $*"
+}
+
+# The directory holds the trusted state of the host: root only.
+if [ ! -d "${BASELINE_DIR}" ]; then
+    log "creating ${BASELINE_DIR}"
+    mkdir -p "${BASELINE_DIR}"
+fi
+chmod 0700 "${BASELINE_DIR}"
+
+schema_of() {
+    # Print the schema number of a baseline file, or 0 when unreadable.
+    sed -n 's/.*"schema"[[:space:]]*:[[:space:]]*\([0-9]\+\).*/\1/p' "$1" \
+        | head -n 1 \
+        | grep -E '^[0-9]+$' || echo 0
+}
+
+migrated=0
+quarantined=0
+
+for baseline in "${BASELINE_DIR}"/*.json; do
+    [ -e "${baseline}" ] || continue
+    schema="$(schema_of "${baseline}")"
+
+    if [ "${schema}" -eq "${CURRENT_SCHEMA}" ]; then
+        continue
+    fi
+
+    if [ "${schema}" -eq 0 ]; then
+        log "unreadable or schema-less baseline, moving aside: ${baseline}"
+        mv "${baseline}" "${baseline}.unreadable"
+        quarantined=$((quarantined + 1))
+        continue
+    fi
+
+    if [ "${schema}" -gt "${CURRENT_SCHEMA}" ]; then
+        log "baseline newer than this version (schema ${schema}), left untouched: ${baseline}"
+        continue
+    fi
+
+    # No in-place upgrade exists yet: schema 1 is the first one. Future
+    # versions add their steps here, one "if schema -eq N" block each.
+    log "no migration path from schema ${schema}, moving aside: ${baseline}"
+    mv "${baseline}" "${baseline}.schema${schema}"
+    quarantined=$((quarantined + 1))
+done
+
+log "done: ${migrated} migrated, ${quarantined} moved aside"
+
+if [ "${quarantined}" -gt 0 ]; then
+    log "run 'inquisitor baseline' to capture a fresh baseline"
+fi

@@ -1,0 +1,20 @@
+# Inquisitor runs on the Python standard library only.
+#
+# This is deliberate: a host intrusion detection agent runs as root on every
+# machine, so every third-party dependency would be an extra supply chain to
+# trust. Nothing to install here.
+#
+# Runtime requirement: python3 >= 3.11 (Debian package: python3)
+#
+# Optional host binaries, used when present and reported as
+# inquisitor_<collector>_tool_unavailable when missing:
+#   iproute2    (ss)        - listening sockets
+#   nftables    (nft)       - firewall ruleset state
+#   systemd     (systemctl, journalctl) - units, timers, journal
+#   auditd      (auditctl)  - audit subsystem health
+#   dpkg, apt   (dpkg, dpkg-query, apt-get, apt-mark) - package provenance
+#
+# Development only (Debian packages, never pip):
+#   pylint      (python3-pylint)
+#   mypy        (python3-mypy)
+#   pytest      (python3-pytest)

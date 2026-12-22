@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+TIMERS="inquisitor-fast.timer inquisitor-slow.timer inquisitor-daily.timer"
+
+case "$1" in
+    remove|deconfigure)
+        if [ -d /run/systemd/system ]; then
+            # shellcheck disable=SC2086
+            systemctl disable --now ${TIMERS} || true
+        fi
+        ;;
+
+    upgrade|failed-upgrade)
+        ;;
+
+    *)
+        echo "prerm called with unknown argument: $1" >&2
+        exit 1
+        ;;
+esac
+
+#DEBHELPER#
+exit 0
