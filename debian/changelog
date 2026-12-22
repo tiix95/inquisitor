@@ -1,3 +1,11 @@
+inquisitor (0.2.0) unstable; urgency=medium
+
+  * New "make push-deb" target uploading the built package to a Gitea
+    compatible package registry. Registry settings come from config.mk and
+    credentials from ~/.netrc, so neither is ever part of the source tree.
+
+ -- tiix <contact@tiix.wtf>  Tue, 22 Dec 2026 15:30:00 +0100
+
 inquisitor (0.1.0) unstable; urgency=medium
 
   * Initial release: baseline driven host intrusion detection agent writing
