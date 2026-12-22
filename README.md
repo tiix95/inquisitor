@@ -1,0 +1,192 @@
+# Inquisitor
+
+Agent HIDS (détection d'intrusion sur hôte) livré en paquet Debian : il inspecte l'hôte et écrit des métriques Prometheus au format textfile, lues par le collecteur textfile de `node_exporter`.
+
+## Principe
+
+Inquisitor n'ouvre aucun port et ne fait tourner aucun démon réseau. Il est invoqué par des timers systemd, écrit un fichier `.prom` par collecteur dans `/var/lib/prometheus/node-exporter`, puis se termine. C'est `node_exporter` qui expose ces fichiers lors du scrape.
+
+- **8 collecteurs**, chacun avec son propre espace de noms et son propre fichier `.prom`.
+- **3 cadences** (`fast`, `slow`, `daily`), une par timer systemd, selon le coût du collecteur.
+- **Détection pilotée par baseline** : l'état de confiance de l'hôte est capturé une fois, et tout écart reste visible jusqu'à ce qu'un administrateur l'accepte.
+- Toutes les métriques sont préfixées `inquisitor_`. Le préfixe est garanti par construction : un collecteur ne l'écrit jamais lui-même.
+- Écriture atomique : chaque `.prom` est écrit dans un fichier temporaire du même répertoire puis renommé, de sorte qu'un scrape concurrent voit l'ancien fichier ou le nouveau, jamais un fichier partiel.
+
+## Les 8 collecteurs
+
+| Collecteur | Tier | Ce qu'il surveille | Métriques (ordre de grandeur) |
+|---|---|---|---|
+| `accounts` | slow | Base des comptes, clés SSH autorisées, droits sudo, fenêtre d'authentification SSH, sessions ouvertes | ~27 |
+| `fim` | daily | Hachage des fichiers de configuration critiques, inventaire setuid/setgid, permissions dangereuses, fichiers orphelins, exécutables dans les répertoires temporaires | ~17 |
+| `kernel` | fast | Modules chargés, bits de taint, sysctl de sécurité, LSM, lockdown, `ld.so.preload`, pins BPF, kprobes | ~31 |
+| `logs` | slow | Taille et inode des journaux, état de journald, sous-système d'audit, services de journalisation, permissions de `/var/log` | ~23 |
+| `network` | fast | Sockets en écoute, connexions établies, interfaces et mode promiscuous, ruleset nftables, route par défaut et MAC de la passerelle | ~18 |
+| `packages` | daily | Provenance dpkg, fichiers empaquetés modifiés, binaires sans paquet, inventaire, mises à jour de sécurité en attente, dépôts | ~19 |
+| `persistence` | slow | Unités systemd et timers, unités utilisateur et linger, cron et at, init shell, hooks de boot et udev, images de boot, conteneurs privilégiés | ~24 |
+| `process` | fast | Binaires supprimés ou exécutés depuis la mémoire, exécution hors des préfixes autorisés, faux threads noyau, cwd suspect d'un processus root, traçage inattendu | ~13 |
+
+Le catalogue complet, métrique par métrique, est dans [docs/METRICS.md](docs/METRICS.md).
+
+## Les trois cadences
+
+| Tier | Timer systemd | Intervalle |
+|---|---|---|
+| `fast` | `inquisitor-fast.timer` | 1 minute (`OnUnitActiveSec=1min`, démarrage à `OnBootSec=2min`) |
+| `slow` | `inquisitor-slow.timer` | 5 minutes (`OnUnitActiveSec=5min`, démarrage à `OnBootSec=3min`) |
+| `daily` | `inquisitor-daily.timer` | quotidien (`OnCalendar=daily`, `Persistent=true`) |
+
+Le découpage suit le coût du collecteur, pas l'importance du signal. `kernel`, `network` et `process` lisent `/proc` et `/sys` ou interrogent le noyau : le run tient sous la seconde, donc il peut tourner chaque minute. `accounts`, `logs` et `persistence` lancent des commandes externes (`getent`, `journalctl`, `systemctl`) et hachent quelques centaines de fichiers : cinq minutes suffisent. `fim` et `packages` parcourent le système de fichiers et lancent `dpkg -V`, ce qui se compte en minutes de lecture disque : une fois par jour.
+
+Les trois tiers partagent la même unité modèle, `inquisitor@.service`, instanciée par le nom du tier (`inquisitor@fast.service`).
+
+## La baseline, le point central
+
+La baseline est ce à quoi l'hôte ressemblait quand il était digne de confiance. Elle est capturée **une seule fois** :
+
+```bash
+inquisitor baseline
+```
+
+Elle n'est **jamais** rafraîchie par un run de collecte. Si elle l'était, le changement introduit par un attaquant deviendrait la normale au scrape suivant et chaque compteur `*_unexpected` retomberait de lui-même à zéro. Pendant un run de collecte, les collecteurs ne font que *préparer* leurs observations courantes ; seule la sous-commande `baseline` les écrit sur disque.
+
+- Elle vit dans `/var/lib/inquisitor/baseline`, un fichier JSON par collecteur, répertoire `root:root` en `0700`, fichiers en `0600`.
+- Tant qu'elle n'existe pas, **toutes** les comparaisons restent muettes : les métriques `*_unexpected` et `*_missing` ne sont pas émises du tout, et `inquisitor_baseline_present` vaut 0. C'est voulu : au premier run, chaque entrée paraîtrait nouvelle, et un agent qui hurle au premier run n'est plus lu au trentième.
+- Le paquet ne la capture pas à l'installation. Sur un hôte déjà compromis, une capture automatique enregistrerait l'intrusion comme état normal. Le postinst se contente d'afficher un rappel.
+- Accepter un changement légitime, c'est recapturer la baseline : `inquisitor baseline`, éventuellement limité à un collecteur avec `--collector <nom>`.
+
+## Installation
+
+```bash
+make deb
+dpkg -i dist/inquisitor_<version>_all.deb
+```
+
+Dépendances déclarées par le paquet :
+
+| Niveau | Paquets |
+|---|---|
+| `Depends` | `python3` (>= 3.11), `systemd` |
+| `Recommends` | `prometheus-node-exporter`, `iproute2`, `nftables` |
+| `Suggests` | `auditd` |
+
+Le postinst :
+
+1. crée `/var/lib/inquisitor` en `root:root` `0700` ;
+2. appelle `/usr/share/inquisitor/inquisitor-migrate` pour créer et migrer le magasin de baseline ;
+3. crée `/var/lib/prometheus/node-exporter`, qui peut ne pas exister si `prometheus-node-exporter` est installé après Inquisitor ;
+4. active et démarre les trois timers (`inquisitor-fast.timer`, `inquisitor-slow.timer`, `inquisitor-daily.timer`) ;
+5. affiche le rappel de capture de la baseline tant que le répertoire est vide.
+
+## Configuration
+
+Le fichier principal est `/etc/inquisitor/inquisitor.conf`, complété par les fragments `/etc/inquisitor/conf.d/*.conf` lus après lui, dans l'ordre alphabétique, et qui l'emportent.
+
+Inquisitor fonctionne sans aucun fichier de configuration : **chaque option a un défaut déclaré dans le code**, à côté du collecteur qui l'utilise (attribut `defaults` de la classe, documenté dans le docstring du module). Le fichier ne sert qu'à surcharger ce qui diffère sur cet hôte. Les listes sont séparées par des virgules ou des retours à la ligne.
+
+```ini
+[main]
+textfile_dir = /var/lib/prometheus/node-exporter
+baseline_dir = /var/lib/inquisitor/baseline
+disabled_collectors =
+
+[network]
+allowed_listen_ports = tcp/22, tcp/9100
+
+[fim]
+check_orphans = false
+```
+
+Deux façons de désactiver un collecteur, équivalentes :
+
+- `enabled = false` dans sa propre section (`[packages]`, `[fim]`, ...) ;
+- son nom dans `disabled_collectors` de la section `[main]`.
+
+Désactiver un collecteur **supprime son fichier `.prom` au run suivant**. Sans cela, `node_exporter` continuerait de servir ses dernières valeurs comme si elles étaient fraîches, et une métrique périmée est pire qu'une métrique absente. Seuls les fichiers appartenant à un collecteur enregistré sont touchés.
+
+La référence faisant foi pour une option est le docstring en tête de `inquisitor/collectors/<nom>.py`, repris dans [docs/METRICS.md](docs/METRICS.md).
+
+## Pourquoi l'agent tourne en root
+
+Lire `/etc/shadow`, le lien `exe` des processus d'autrui et le ruleset nftables est exactement ce qu'un compte non privilégié ne doit pas pouvoir faire. Aucun compte de service n'est créé : il faudrait lui accorder ces mêmes droits, sans le durcissement de l'unit en contrepartie.
+
+La frontière de privilège réelle est le `CapabilityBoundingSet` de `inquisitor@.service`, pas l'uid :
+
+```ini
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_NET_ADMIN CAP_AUDIT_READ CAP_SYSLOG
+AmbientCapabilities=
+NoNewPrivileges=yes
+```
+
+Le reste de l'unit est serré en conséquence : `ProtectSystem=strict` avec `/var/lib/inquisitor` comme seul chemin inscriptible, `RestrictAddressFamilies=AF_UNIX AF_NETLINK` (aucune socket vers un pair ; `AF_NETLINK` sert à `ss` et `nft`, qui parlent au noyau), `IPAddressDeny=any`, `MemoryDenyWriteExecute=yes`, filtre d'appels système, `Nice=10`, `IOSchedulingClass=idle`, `CPUQuota=50%`, `MemoryMax=512M`.
+
+Quatre durcissements sont volontairement **désactivés**, parce qu'ils aveugleraient l'agent :
+
+| Réglage | Valeur | Pourquoi |
+|---|---|---|
+| `PrivateTmp` | `no` | Avec un `/tmp` privé, l'agent inspecterait son propre répertoire temporaire vide au lieu de celui de l'hôte, alors que l'exécution depuis `/tmp` est précisément un des signaux recherchés. |
+| `PrivateDevices` | `no` | Même raison pour `/dev/shm`, qui fait partie des `temp_dirs` surveillés. |
+| `ProtectProc` + `ProcSubset` | `default` + `all` | Avec les valeurs durcies, le collecteur `process` ne verrait que ses propres processus. |
+| `ProtectHome` | `read-only`, pas `yes` | Le collecteur `accounts` doit lire les `~/.ssh/authorized_keys`, un emplacement de persistance de premier plan. |
+
+`ProtectKernelLogs=no` suit la même logique : le collecteur `logs` compte les messages du noyau via le journal.
+
+## Utilisation
+
+```bash
+inquisitor list                       # les collecteurs, leur tier et leur description
+inquisitor show --collector network   # ce qu'un collecteur produit, sans rien écrire
+inquisitor run --tier fast            # collecte et écriture des .prom
+inquisitor baseline                   # capture l'état de confiance de l'hôte
+```
+
+Options communes : `--config PATH` (répétable, remplace les emplacements par défaut), `--verbose` (journalise sur stderr), `--version`.
+
+`run` accepte `--tier fast|slow|daily|all` (défaut `all`), `--collector NAME` (répétable) et `--textfile-dir PATH`. `show` et `baseline` acceptent `--collector NAME`. Le code de retour est 1 si un collecteur a échoué, 2 si un nom de collecteur est inconnu.
+
+Extrait de `inquisitor show --collector network` :
+
+```text
+# HELP inquisitor_network_listen_sockets Distinct endpoints in a listening state
+# TYPE inquisitor_network_listen_sockets gauge
+inquisitor_network_listen_sockets{proto="tcp"} 1
+inquisitor_network_listen_sockets{proto="udp"} 0
+# HELP inquisitor_network_interfaces_total Network interfaces present on the host
+# TYPE inquisitor_network_interfaces_total gauge
+inquisitor_network_interfaces_total 2
+# HELP inquisitor_collector_success 1 when the collector completed its last run without error
+# TYPE inquisitor_collector_success gauge
+inquisitor_collector_success{collector="network",tier="fast"} 1
+# HELP inquisitor_baseline_present 1 when a baseline has been captured for the collector
+# TYPE inquisitor_baseline_present gauge
+inquisitor_baseline_present{collector="network",tier="fast"} 0
+```
+
+## Alerting
+
+Un jeu de règles Prometheus est livré dans `/usr/share/inquisitor/alerts/inquisitor.rules.yml`, à copier dans `/etc/prometheus/rules/`. Leur exploitation, les seuils, la règle de péremption par tier et les requêtes de tableau de bord sont décrits dans [docs/ALERTING.md](docs/ALERTING.md).
+
+## Développement
+
+| Cible | Effet |
+|---|---|
+| `make help` | liste les cibles et affiche la version |
+| `make dev` | lance tous les collecteurs localement, métriques dans `build/metrics`, baseline jetable dans `build/baseline` |
+| `make run` | affiche toutes les métriques sur stdout sans rien écrire |
+| `make check` | enchaîne `make dev` puis valide le format des `.prom` produits |
+| `make lint` | `pylint` et `mypy --strict` dans un venv temporaire |
+| `make test` | `pytest` dans un venv temporaire |
+| `make deb` | construit le paquet Debian dans `dist/` |
+| `make install` | installe dans `DESTDIR` (utilisé par `debian/rules`) |
+| `make clean` | supprime les artefacts de build et le venv |
+
+Le projet n'a **aucune dépendance hors bibliothèque standard Python**. C'est un choix de surface d'attaque : l'agent tourne en root sur toutes les machines, donc chaque dépendance tierce serait une chaîne d'approvisionnement de plus à qui accorder cette confiance. Les outils de développement (`pylint`, `mypy`, `pytest`) restent dans un venv jamais embarqué dans le paquet.
+
+`make check` fait tourner `scripts/check-prom` sur la sortie : il refuse une série dupliquée, un nom de métrique déclaré avec deux `HELP` différents, un `TYPE` manquant et tout nom sans le préfixe `inquisitor_`. `node_exporter` rejette un scrape entier pour chacun de ces défauts, d'où la validation systématique.
+
+## Limites connues
+
+- **Baseline capturée en non-root.** Elle n'est pas comparable à un run en root : les fichiers illisibles pour un compte ordinaire sont enregistrés avec le marqueur `unreadable`, puis remontent avec un vrai hachage au premier run privilégié, et apparaissent donc comme modifiés. Capturez la baseline dans les mêmes conditions de privilège que les runs.
+- **Détection d'orphelins de `fim`.** Elle ne connaît que `/etc/passwd` et `/etc/group`. Sur un hôte LDAP ou SSSD, chaque fichier appartenant à un compte annuaire paraît orphelin : mettez `check_orphans = false` dans la section `[fim]`, le compteur reste alors à 0 plutôt que de signaler un faux positif permanent.
+- **`logs` ne garde pas de baseline.** Il expose la taille et l'inode de chaque fichier surveillé ; c'est la règle d'alerting qui détecte la troncature, par un delta négatif de `inquisitor_logs_file_size_bytes` à inode constant. Une rotation ordinaire, elle, remet la taille à zéro *avec* un nouvel inode.
+- **`packages` ne compte pas les fichiers `missing` de dpkg par défaut** (`include_missing = false`) : un hôte avec des règles `path-exclude`, ce qui inclut toute image de conteneur et toute installation minbase, en a des milliers de légitimes. Le compte reste visible dans `inquisitor_packages_dpkg_missing_files`, sans marqueur d'anomalie.
+- **Changer `auth_window` (`accounts`) ou `event_window` (`logs`) déplace la valeur du label `window`** porté par les métriques `*_recent`. Toute requête ou règle qui filtre sur ce label doit être mise à jour en même temps ; gardez la valeur alignée entre les hôtes d'un même parc.
