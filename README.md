@@ -176,8 +176,28 @@ Un jeu de règles Prometheus est livré dans `/usr/share/inquisitor/alerts/inqui
 | `make lint` | `pylint` et `mypy --strict` dans un venv temporaire |
 | `make test` | `pytest` dans un venv temporaire |
 | `make deb` | construit le paquet Debian dans `dist/` |
+| `make push-deb` | reconstruit puis téléverse le `.deb` vers le dépôt de paquets |
 | `make install` | installe dans `DESTDIR` (utilisé par `debian/rules`) |
 | `make clean` | supprime les artefacts de build et le venv |
+
+### Publication du paquet
+
+`make push-deb` envoie `dist/inquisitor_<version>_all.deb` vers un dépôt compatible Gitea/Forgejo. Les valeurs du dépôt dans le `Makefile` sont des **exemples** (`deb.example.org`) : la cible refuse de s'exécuter tant qu'elles n'ont pas été remplacées, pour ne pas envoyer un paquet à un domaine appartenant à quelqu'un d'autre. Copiez `config.mk.example` en `config.mk` (ignoré par git) et renseignez-y le vrai dépôt, ou passez les variables en ligne de commande :
+
+```bash
+make push-deb DEB_REPO=packages.example.net DEB_REPO_USER=moi
+```
+
+| Variable | Rôle |
+|---|---|
+| `DEB_REPO` | hôte du dépôt |
+| `DEB_REPO_USER` | utilisateur ou organisation propriétaire du dépôt |
+| `DEB_REPO_DIST` | suite visée, `trixie` par défaut |
+| `DEB_REPO_COMP` | composant, `main` par défaut |
+| `DEB_REPO_CA` | certificat d'une AC privée ; vide, le magasin système est utilisé |
+| `DEB_REPO_URL` | URL complète, à surcharger seulement pour un dépôt non compatible Gitea |
+
+**Aucun identifiant ne figure dans le dépôt de code.** `curl` est appelé avec `--netrc` : le login et le jeton restent dans `~/.netrc` en mode 0600, donc jamais dans le `Makefile`, l'historique du shell ni la liste des processus d'une machine de build partagée. La cible reconstruit systématiquement le paquet avant de l'envoyer : publier un `.deb` qui ne correspond plus à l'arbre de travail est la façon la plus simple de laisser un hôte corrigé tourner avec le paquet non corrigé.
 
 Le projet n'a **aucune dépendance hors bibliothèque standard Python**. C'est un choix de surface d'attaque : l'agent tourne en root sur toutes les machines, donc chaque dépendance tierce serait une chaîne d'approvisionnement de plus à qui accorder cette confiance. Les outils de développement (`pylint`, `mypy`, `pytest`) restent dans un venv jamais embarqué dans le paquet.
 

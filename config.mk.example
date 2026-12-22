@@ -1,0 +1,30 @@
+# Local settings for "make push-deb". Copy to config.mk and edit.
+# config.mk is gitignored and is never part of the package: it holds the
+# address of your own registry, nothing else.
+#
+# Credentials are NOT set here. curl is called with --netrc, so the login and
+# the token live in ~/.netrc (mode 0600):
+#
+#   machine packages.example.net login myuser password <token>
+#
+# Keeping them there means no token appears in the Makefile, in the shell
+# history, or in the process list of a shared build host.
+
+# Registry host.
+DEB_REPO      = packages.example.net
+
+# Owner of the registry (Gitea/Forgejo: the user or organisation).
+DEB_REPO_USER = myuser
+
+# Target suite and component.
+DEB_REPO_DIST = trixie
+DEB_REPO_COMP = main
+
+# CA certificate, only needed for a private CA. Leave empty to use the
+# system trust store. Never set --insecure instead: a registry upload
+# carries a credential.
+DEB_REPO_CA   =
+
+# Full upload URL. Override only if your registry is not Gitea-compatible;
+# otherwise it is derived from the variables above.
+# DEB_REPO_URL = https://$(DEB_REPO)/api/packages/$(DEB_REPO_USER)/debian/pool/$(DEB_REPO_DIST)/$(DEB_REPO_COMP)/upload

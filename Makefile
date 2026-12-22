@@ -11,8 +11,27 @@ SBINDIR := $(DESTDIR)$(PREFIX)/sbin
 SHAREDIR := $(DESTDIR)$(PREFIX)/share/$(PACKAGE)
 CONFDIR := $(DESTDIR)/etc/$(PACKAGE)
 BUILDDIR := build
+DEBFILE := dist/$(PACKAGE)_$(VERSION)_all.deb
 
-.PHONY: help version dev run lint test check deb install clean
+# Package registry used by push-deb. These are deliberately placeholders: the
+# real host, user and CA belong in config.mk, which is gitignored and never
+# shipped. Credentials are never set here either, curl reads them from
+# ~/.netrc, so no token ever lands in the repository or in the process list.
+DEB_REPO      ?= deb.example.org
+DEB_REPO_USER ?= debian
+DEB_REPO_DIST ?= trixie
+DEB_REPO_COMP ?= main
+DEB_REPO_CA   ?=
+DEB_REPO_URL  ?= https://$(DEB_REPO)/api/packages/$(DEB_REPO_USER)/debian/pool/$(DEB_REPO_DIST)/$(DEB_REPO_COMP)/upload
+
+-include config.mk
+
+CURL_OPTS := --fail --show-error --silent --netrc
+ifneq ($(DEB_REPO_CA),)
+CURL_OPTS += --cacert $(DEB_REPO_CA)
+endif
+
+.PHONY: help version dev run lint test check deb push-deb install clean
 
 help:
 	@echo "$(PACKAGE) $(VERSION)"
@@ -23,6 +42,7 @@ help:
 	@echo "  make lint     pylint and mypy inside a temporary venv"
 	@echo "  make test     run the test suite inside a temporary venv"
 	@echo "  make deb      build the Debian package"
+	@echo "  make push-deb upload the package to \$$DEB_REPO (see config.mk)"
 	@echo "  make install  install into DESTDIR (used by debian/rules)"
 	@echo "  make clean    remove build artefacts and the venv"
 
@@ -68,10 +88,34 @@ deb:
 	mkdir -p $(BUILDDIR)/deb/$(PACKAGE)-$(VERSION) dist
 	tar --exclude=./$(BUILDDIR) --exclude=./dist --exclude=./$(VENV) \
 	    --exclude=./.git --exclude=./.mypy_cache --exclude=./.pytest_cache \
+	    --exclude=./config.mk \
 	    -cf - . | tar -xf - -C $(BUILDDIR)/deb/$(PACKAGE)-$(VERSION)
 	cd $(BUILDDIR)/deb/$(PACKAGE)-$(VERSION) && dpkg-buildpackage -us -uc -b
 	cp $(BUILDDIR)/deb/*.deb dist/
 	@ls -l dist/*.deb
+
+# Rebuilds before pushing on purpose: uploading a .deb that no longer matches
+# the working tree is how a fixed host ends up running the unfixed package.
+# The placeholder guard runs before the build, so a missing config.mk is a
+# loud failure that costs nothing rather than a request sent to a domain
+# somebody else owns.
+push-deb:
+	@test "$(DEB_REPO)" != "deb.example.org" || { \
+	  echo "DEB_REPO is still the placeholder."; \
+	  echo "Set DEB_REPO, DEB_REPO_USER and DEB_REPO_CA in config.mk,"; \
+	  echo "or pass them on the command line:"; \
+	  echo "  make push-deb DEB_REPO=packages.example.net DEB_REPO_USER=me"; \
+	  exit 1; }
+	@test -z "$(DEB_REPO_CA)" || test -r "$(DEB_REPO_CA)" || { \
+	  echo "DEB_REPO_CA points to an unreadable file: $(DEB_REPO_CA)"; \
+	  echo "An unset variable inside the path expands to nothing here;"; \
+	  echo "export it before make, or give an absolute path in config.mk."; \
+	  exit 1; }
+	$(MAKE) deb
+	@test -f $(DEBFILE) || { echo "missing $(DEBFILE)"; exit 1; }
+	@echo "uploading $(DEBFILE) to $(DEB_REPO) ($(DEB_REPO_DIST)/$(DEB_REPO_COMP))"
+	curl $(CURL_OPTS) --upload-file $(DEBFILE) $(DEB_REPO_URL)
+	@echo "uploaded $(PACKAGE) $(VERSION)"
 
 install:
 	install -d $(PYDIR)/$(PACKAGE)/collectors
