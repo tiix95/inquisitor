@@ -65,10 +65,28 @@ Les trois règles de péremption n'ont pas de clause `for` : leur expression cro
 | `InquisitorLoggingServiceInactive` | warning | `inquisitor_logs_logging_services_inactive > 0` | 10m |
 | `InquisitorKernelOops` | warning | `inquisitor_logs_kernel_oops_recent > 0` | — |
 | `InquisitorSecurityHardeningDrift` | warning | `sysctl_unexpected`, `lsm_missing` ou `taint_dangerous` de `kernel` | 30m |
+| `InquisitorFail2banJailDisappeared` | warning | `inquisitor_fail2ban_jails_missing > 0` | — |
+| `InquisitorFail2banQueryRefused` | warning | `inquisitor_fail2ban_query_refused > 0` | 15m |
+| `InquisitorFail2banDown` | warning | `inquisitor_fail2ban_service_inactive > 0` ou `inquisitor_fail2ban_server_unresponsive > 0` | 10m |
+| `InquisitorFail2banJailDeaf` | warning | `increase(inquisitor_fail2ban_jail_failed_total[1d]) > 50` et `increase(inquisitor_fail2ban_jail_banned_total[1d]) == 0` | — |
+| `InquisitorFail2banJailWatchesNothing` | warning | `inquisitor_fail2ban_jail_file_list_missing > 0` | — |
+| `InquisitorFail2banConfigChanged` | warning | `inquisitor_fail2ban_config_changed > 0` | — |
+| `InquisitorFail2banDatabaseGone` | warning | `inquisitor_fail2ban_database_present == 0` | 15m |
 | `InquisitorBruteForce` | info | `inquisitor_accounts_auth_failures_recent > 100` | — |
+| `InquisitorFail2banBanSurge` | info | `increase(inquisitor_fail2ban_jail_banned_total[10m]) > 20` | — |
 | `InquisitorAnomalyReported` | info | `inquisitor_collector_anomalies > 0` | 30m |
 
-Les `for` ne sont pas arbitraires. `InquisitorDeletedBinaryRunning` attend dix minutes parce qu'un processus tournant sur un binaire supprimé est attendu brièvement après une mise à jour de paquet ; au-delà, c'est un binaire qui s'est effacé lui-même. `InquisitorSecurityHardeningDrift` attend trente minutes pour ne pas déclencher pendant une application de configuration.
+Les `for` ne sont pas arbitraires. `InquisitorDeletedBinaryRunning` attend dix minutes parce qu'un processus tournant sur un binaire supprimé est attendu brièvement après une mise à jour de paquet ; au-delà, c'est un binaire qui s'est effacé lui-même. `InquisitorSecurityHardeningDrift` attend trente minutes pour ne pas déclencher pendant une application de configuration. `InquisitorFail2banDown` attend dix minutes pour absorber un redémarrage ordinaire du service, et `InquisitorFail2banDatabaseGone` quinze pour laisser une mise à jour de paquet recréer le fichier.
+
+### Les trois règles fail2ban qui demandent une explication
+
+Les huit règles `fail2ban` suivent la logique du reste du fichier, à trois exceptions près qui ne se devinent pas.
+
+`InquisitorFail2banJailDisappeared` **existe parce que `inquisitor_fail2ban_jails_missing` ne porte pas de drapeau d'anomalie**, le helper de comparaison ne marquant que la direction `unexpected`. Le filet de sécurité `InquisitorAnomalyReported` ne l'attraperait donc pas, et désactiver la jail qui surveille un service est précisément l'étape qui précède sa force brute. C'est la seule règle du fichier dont c'est la raison d'être : partout ailleurs, une règle dédiée ne fait qu'affiner la sévérité d'un constat que le filet voit déjà.
+
+`InquisitorFail2banJailDeaf` est la règle qui détecte la **panne silencieuse** : le format d'un log change après une mise à jour, le filtre ne matche plus, fail2ban tourne et ne bannit plus personne. Aucune anomalie ne peut la signaler, puisque les deux séries concernées sont des counters et qu'un counter ne porte jamais le drapeau. Elle est écrite comme « le filtre matche mais l'action ne part pas » — un `increase()` non nul sur `jail_failed_total` face à un `increase()` nul sur `jail_banned_total` — et non comme « aucun bannissement », qui est l'état normal d'un hôte tranquille. Les causes habituelles sont une action cassée, un backend de pare-feu injoignable ou un temps de bannissement à zéro. Les seuils (50 échecs, sur un jour) sont à ajuster par hôte.
+
+`InquisitorFail2banQueryRefused` couvre le cas où le client est installé mais où l'agent ne peut pas lire le serveur. Sans elle, les métriques de jails cesseraient simplement d'être émises, ce qui ressemble en tout point à un hôte qui n'a jamais fait tourner fail2ban.
 
 ## Calmer un faux positif
 
@@ -84,7 +102,9 @@ Dans la grande majorité des cas, **ajustez l'option du collecteur, pas le seuil
 | `InquisitorNewSuidBinary` | Recapturer la baseline après revue, ou restreindre `suid_search_paths` dans `[fim]`. |
 | Trop d'`orphan_files` (via `InquisitorAnomalyReported`) | `check_orphans = false` dans `[fim]` sur un hôte LDAP/SSSD. |
 | `exe_unexpected_path` (via `InquisitorAnomalyReported`) | Ajouter le préfixe d'installation dans `allowed_exe_prefixes` de `[process]`. |
-| `InquisitorBruteForce` | C'est le seul cas où le seuil est la bonne poignée : 100 échecs par fenêtre est du bruit de fond sur un hôte exposé. Ajustez-le, ou alignez `auth_window`. |
+| `InquisitorFail2banConfigChanged` | Ajouter une jail est de l'administration ordinaire : revoir le changement puis `inquisitor baseline --collector fail2ban`. |
+| `InquisitorFail2banDown` sur un hôte sans fail2ban | L'alerte suppose `fail2ban_expected = true` dans `[fail2ban]` ; repassez l'option à `false` là où fail2ban ne fait pas partie de la défense. |
+| `InquisitorBruteForce` et `InquisitorFail2banJailDeaf` | Les deux seuls cas où le seuil est la bonne poignée : 100 échecs par fenêtre est du bruit de fond sur un hôte exposé, et le couple « 50 échecs sur un jour » de `JailDeaf` dépend entièrement du trafic de l'hôte. Ajustez-les, ou alignez `auth_window`. |
 
 Accepter un changement légitime revient toujours à la même action : revoir le constat, puis relancer `inquisitor baseline` (éventuellement avec `--collector <nom>`). Tant que ce n'est pas fait, l'écart reste signalé, ce qui est l'intérêt du dispositif.
 
@@ -134,6 +154,14 @@ Collecteurs dégradés, c'est-à-dire ceux dont un outil manque :
 sum by (instance, collector, tool) ({__name__=~"inquisitor_.+_tool_unavailable"}) > 0
 ```
 
+Cette requête ne couvre qu'une partie des angles morts de l'agent. Trois collecteurs signalent une dégradation sous un autre nom (`inquisitor_fim_lsattr_unavailable`, `inquisitor_packages_dpkg_verify_unavailable`, `inquisitor_packages_updates_unavailable`), et un outil présent mais qui refuse de répondre est une perte de visibilité tout aussi réelle qu'un outil absent. Pour l'inventaire complet :
+
+```promql
+sum by (instance, collector, tool, query) (
+  {__name__=~"inquisitor_.+_(.*unavailable|query_refused)"}
+) > 0
+```
+
 Versions déployées sur le parc :
 
 ```promql
@@ -162,3 +190,5 @@ journalctl -u inquisitor@slow.service --since -1h
 ```
 
 Les constats sont journalisés au niveau `warning` et atteignent donc toujours le journal ; les lignes informationnelles demandent `inquisitor --verbose run`.
+
+Pour savoir ce qu'un constat signifie, c'est-à-dire ce que le collecteur a lu et pourquoi il le juge anormal, voir [COLLECTORS.md](COLLECTORS.md).

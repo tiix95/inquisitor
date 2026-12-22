@@ -1,3 +1,23 @@
+inquisitor (0.3.0) unstable; urgency=medium
+
+  * New fail2ban collector: service and server liveness, jail inventory
+    against the baseline, per jail ban and failure counters, effective
+    configuration hash and ban database presence. It raises no anomaly
+    until fail2ban_expected is set, so the hosts that do not run fail2ban
+    stay quiet.
+  * Fix: the nftables ruleset fingerprint ignored nothing but the nft
+    version, so packet counters, renumbered handles and fail2ban ban
+    entries all counted as ruleset changes. One ban after a baseline
+    capture pinned firewall_ruleset_changed to 1 until the next capture.
+    Counters, quotas, handles and the entries of runtime sets are now
+    normalised away; the entries of a static set still count, because
+    removing one is a policy change. Ban activity stays visible in the new
+    firewall_set_elements gauge.
+  * New documentation: docs/COLLECTORS.md details every check performed by
+    every collector, its options and its known false positives.
+
+ -- tiix <contact@tiix.wtf>  Tue, 22 Dec 2026 15:50:00 +0100
+
 inquisitor (0.2.0) unstable; urgency=medium
 
   * New "make push-deb" target uploading the built package to a Gitea
