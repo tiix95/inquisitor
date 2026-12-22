@@ -1,0 +1,13 @@
+[Unit]
+Description=Inquisitor HIDS daily collection schedule
+Documentation=file:/usr/share/doc/inquisitor/README.md
+
+[Timer]
+Unit=inquisitor@daily.service
+OnCalendar=daily
+Persistent=true
+AccuracySec=1h
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

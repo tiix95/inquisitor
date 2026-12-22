@@ -1,0 +1,462 @@
+"""Network exposure collector: listening sockets, links, firewall, routing.
+
+What this collector watches is the host's reachable surface and the path
+packets take to leave it. Kernel tunables (ip_forward, rp_filter...) belong
+to the `kernel` collector and configuration file hashes to `fim`; the only
+state read here that is not a socket or a link is the nftables ruleset,
+which lives in the kernel and not in a file.
+
+Options, declared in the [network] configuration section:
+
+- `allowed_listen_ports` (default empty): comma separated list of the
+  endpoints this host is expected to listen on, written `proto/port`
+  (`tcp/22`) or as a bare `port` matching any protocol. When set, it is
+  what `listen_unexpected` and `listen_missing` are computed against;
+  when empty, the committed baseline is used instead.
+- `command_timeout` (default 5): seconds allowed to `ss` and `nft`. This
+  collector runs every minute with a sub-second budget, so it must not
+  inherit the generous default timeout of `run_command`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from ipaddress import ip_address
+from json import JSONDecodeError, dumps, loads
+from pathlib import Path
+from typing import Any, ClassVar, Iterable, Iterator, Mapping, Sequence
+
+from ..metrics import Metric, gauge
+from ..registry import Collector, Context, Tier, register
+from ..util import read_lines, run_command, sha256_text
+from ._common import diff_metrics
+
+_SYS_NET = Path("/sys/class/net")
+_PROC_ROUTE = Path("/proc/net/route")
+_PROC_ARP = Path("/proc/net/arp")
+
+#: /proc/net/<proto> files to parse when `ss` is unavailable, with the
+#: socket state that means "waiting for traffic". TCP listeners sit in
+#: 0A (TCP_LISTEN); an unconnected UDP socket is reported as 07, there
+#: being no listen state for datagrams.
+_PROC_SOCKETS: tuple[tuple[str, Path, str], ...] = (
+    ("tcp", Path("/proc/net/tcp"), "0A"),
+    ("tcp", Path("/proc/net/tcp6"), "0A"),
+    ("udp", Path("/proc/net/udp"), "07"),
+    ("udp", Path("/proc/net/udp6"), "07"),
+)
+
+#: TCP files scanned for established connections, with the ESTABLISHED state.
+_PROC_ESTABLISHED: tuple[Path, ...] = (
+    Path("/proc/net/tcp"),
+    Path("/proc/net/tcp6"),
+)
+_STATE_ESTABLISHED = "01"
+
+#: Protocols reported by the `proto` label, in a fixed order.
+_PROTOCOLS: tuple[str, ...] = ("tcp", "udp")
+
+#: Addresses that mean "every local address", as spelled by ss.
+_WILDCARD_ADDRESSES = frozenset({"0.0.0.0", "::", "*", "[::]", ""})
+
+#: IFF_PROMISC in /sys/class/net/<iface>/flags.
+_IFF_PROMISC = 0x100
+
+#: RTF_GATEWAY in /proc/net/route.
+_RTF_GATEWAY = 0x0002
+
+_HELP_TOOL = "1 when an external tool this collector relies on is missing or refused"
+_HELP_LISTEN = "Distinct endpoints in a listening state"
+_HELP_WILDCARD = "Listening endpoints bound to every local address"
+_HELP_LISTEN_UNEXPECTED = "Listening endpoints that are neither allowed nor in the baseline"
+_HELP_LISTEN_MISSING = "Expected listening endpoints that are not listening any more"
+_HELP_ESTABLISHED = "Established TCP connections"
+_HELP_ESTABLISHED_PUBLIC = "Established TCP connections whose peer is a public address"
+_HELP_PROMISC = "Network interfaces in promiscuous mode"
+_HELP_INTERFACES = "Network interfaces present on the host"
+_HELP_INTERFACES_UNEXPECTED = "Network interfaces absent from the baseline"
+_HELP_INTERFACES_MISSING = "Baseline network interfaces that have disappeared"
+_HELP_FIREWALL_RULES = "Rules in the nftables ruleset"
+_HELP_FIREWALL_ACCEPT = "Filter chains hooked on input whose policy is accept"
+_HELP_FIREWALL_CHANGED = "1 when the nftables ruleset differs from the baseline"
+_HELP_ARP = "Entries in the kernel ARP table"
+_HELP_GATEWAY_MAC = "1 when the default gateway MAC differs from the baseline"
+_HELP_ROUTE_PRESENT = "1 when the host has a default route"
+_HELP_ROUTE_CHANGED = "1 when the default route differs from the baseline"
+
+
+@dataclass(frozen=True, slots=True)
+class _Endpoint:
+    """A single listening endpoint."""
+
+    proto: str
+    address: str
+    port: str
+
+    @property
+    def key(self) -> str:
+        """Baseline identity of the endpoint, protocol and port only."""
+        return f"{self.proto}/{self.port}"
+
+    @property
+    def wildcard(self) -> bool:
+        """True when the endpoint is bound to every local address."""
+        return self.address in _WILDCARD_ADDRESSES
+
+
+def _hex_to_ip(raw: str) -> str | None:
+    """Convert a /proc/net address word into a textual IP address.
+
+    /proc stores addresses as 32-bit words in host byte order, so every
+    group of four bytes has to be reversed before being read as an address.
+    """
+    try:
+        if len(raw) == 8:
+            packed = bytes.fromhex(raw)[::-1]
+        elif len(raw) == 32:
+            packed = b"".join(
+                bytes.fromhex(raw[index : index + 8])[::-1] for index in range(0, 32, 8)
+            )
+        else:
+            return None
+        return str(ip_address(packed))
+    except ValueError:
+        return None
+
+
+def _is_public(address: str) -> bool:
+    """Tell whether an address is routable outside the local site."""
+    try:
+        parsed = ip_address(address)
+    except ValueError:
+        return False
+    return not (
+        parsed.is_private
+        or parsed.is_loopback
+        or parsed.is_link_local
+        or parsed.is_unspecified
+        or parsed.is_multicast
+        or parsed.is_reserved
+    )
+
+
+def _confront_allowed(
+    keys: Iterable[str], allowed: Sequence[str]
+) -> tuple[set[str], set[str]]:
+    """Compare observed `proto/port` keys with the allowed endpoints."""
+    observed = set(keys)
+    ports = {entry.split("/", 1)[1] for entry in observed}
+    exact = {entry for entry in allowed if "/" in entry}
+    bare = {entry for entry in allowed if "/" not in entry}
+    unexpected = {
+        key
+        for key in observed
+        if key not in exact and key.split("/", 1)[1] not in bare
+    }
+    missing = {entry for entry in exact if entry not in observed}
+    missing |= {entry for entry in bare if entry not in ports}
+    return unexpected, missing
+
+
+@register
+class NetworkCollector(Collector):
+    """Listening sockets, interface inventory, firewall and routing state."""
+
+    name = "network"
+    tier = Tier.FAST
+    description = "Listening sockets, firewall and link state"
+    defaults: ClassVar[Mapping[str, str]] = {
+        "allowed_listen_ports": "",
+        "command_timeout": "5",
+    }
+
+    def collect(self, context: Context) -> Iterator[Metric]:
+        """Yield the current network exposure of the host."""
+        timeout = float(context.option_int("command_timeout", 5))
+        yield from self._listening(context, timeout)
+        yield from self._established(context)
+        yield from self._interfaces(context)
+        yield from self._firewall(context, timeout)
+        yield from self._routing(context)
+
+    def _listening(self, context: Context, timeout: float) -> Iterator[Metric]:
+        """Report listening endpoints and confront them with expectations."""
+        endpoints = self._endpoints_from_ss(timeout)
+        missing_tool = endpoints is None
+        if endpoints is None:
+            endpoints = self._endpoints_from_proc()
+        yield gauge(
+            "tool_unavailable",
+            1 if missing_tool else 0,
+            labels={"tool": "ss"},
+            help_text=_HELP_TOOL,
+        )
+        for proto in _PROTOCOLS:
+            count = sum(1 for endpoint in endpoints if endpoint.proto == proto)
+            yield gauge("listen_sockets", count, labels={"proto": proto}, help_text=_HELP_LISTEN)
+        yield gauge(
+            "listen_wildcard",
+            sum(1 for endpoint in endpoints if endpoint.wildcard),
+            help_text=_HELP_WILDCARD,
+        )
+        keys = {endpoint.key for endpoint in endpoints}
+        diff = context.baseline.diff_set("listen", keys)
+        allowed = context.option_list("allowed_listen_ports")
+        if allowed:
+            unexpected, absent = _confront_allowed(keys, allowed)
+            if unexpected:
+                context.log.warning("unexpected listening endpoints: %s", sorted(unexpected))
+            if absent:
+                context.log.warning("expected endpoints not listening: %s", sorted(absent))
+            yield gauge(
+                "listen_unexpected",
+                len(unexpected),
+                help_text=_HELP_LISTEN_UNEXPECTED,
+                anomaly=True,
+            )
+            yield gauge("listen_missing", len(absent), help_text=_HELP_LISTEN_MISSING)
+            return
+        if diff.added:
+            context.log.warning("listening endpoints not in baseline: %s", list(diff.added))
+        if diff.removed:
+            context.log.warning("baseline endpoints gone: %s", list(diff.removed))
+        yield from diff_metrics(
+            diff,
+            "listen_unexpected",
+            "listen_missing",
+            help_unexpected=_HELP_LISTEN_UNEXPECTED,
+            help_missing=_HELP_LISTEN_MISSING,
+        )
+
+    @staticmethod
+    def _endpoints_from_ss(timeout: float) -> set[_Endpoint] | None:
+        """Parse `ss -H -lntup`, returning None when ss cannot be used."""
+        result = run_command(["ss", "-H", "-lntup"], timeout=timeout)
+        if not result.ok:
+            return None
+        endpoints: set[_Endpoint] = set()
+        for line in result.lines():
+            fields = line.split()
+            if len(fields) < 5:
+                continue
+            proto = fields[0].lower()
+            if proto not in _PROTOCOLS:
+                continue
+            local = fields[4]
+            if ":" not in local:
+                continue
+            address, _, port = local.rpartition(":")
+            address = address.strip("[]")
+            if "%" in address:
+                address = address.split("%", 1)[0]
+            endpoints.add(_Endpoint(proto=proto, address=address, port=port))
+        return endpoints
+
+    @staticmethod
+    def _endpoints_from_proc() -> set[_Endpoint]:
+        """Parse the /proc/net socket tables as a fallback for ss."""
+        endpoints: set[_Endpoint] = set()
+        for proto, path, state in _PROC_SOCKETS:
+            for line in read_lines(path)[1:]:
+                fields = line.split()
+                if len(fields) < 4 or fields[3].upper() != state:
+                    continue
+                raw_address, _, raw_port = fields[1].partition(":")
+                address = _hex_to_ip(raw_address)
+                if address is None:
+                    continue
+                try:
+                    port = str(int(raw_port, 16))
+                except ValueError:
+                    continue
+                endpoints.add(_Endpoint(proto=proto, address=address, port=port))
+        return endpoints
+
+    @staticmethod
+    def _established(context: Context) -> Iterator[Metric]:
+        """Report established TCP connections and how many face the outside."""
+        total = 0
+        public = 0
+        for path in _PROC_ESTABLISHED:
+            for line in read_lines(path)[1:]:
+                fields = line.split()
+                if len(fields) < 4 or fields[3].upper() != _STATE_ESTABLISHED:
+                    continue
+                total += 1
+                peer = _hex_to_ip(fields[2].partition(":")[0])
+                if peer is not None and _is_public(peer):
+                    public += 1
+        if public:
+            context.log.info("established connections with a public peer: %d", public)
+        yield gauge("established_total", total, help_text=_HELP_ESTABLISHED)
+        yield gauge("established_public", public, help_text=_HELP_ESTABLISHED_PUBLIC)
+
+    @staticmethod
+    def _interfaces(context: Context) -> Iterator[Metric]:
+        """Report the interface inventory and any interface in promiscuous mode."""
+        try:
+            entries = sorted(item.name for item in _SYS_NET.iterdir())
+        except OSError:
+            entries = []
+        promiscuous: list[str] = []
+        for name in entries:
+            raw = read_lines(_SYS_NET / name / "flags")
+            if not raw:
+                continue
+            try:
+                flags = int(raw[0], 16)
+            except ValueError:
+                continue
+            if flags & _IFF_PROMISC:
+                promiscuous.append(name)
+        if promiscuous:
+            context.log.warning("interfaces in promiscuous mode: %s", promiscuous)
+        yield gauge("interfaces_total", len(entries), help_text=_HELP_INTERFACES)
+        yield gauge(
+            "promiscuous_interfaces", len(promiscuous), help_text=_HELP_PROMISC, anomaly=True
+        )
+        diff = context.baseline.diff_set("interfaces", entries)
+        if diff.added:
+            context.log.warning("interfaces not in baseline: %s", list(diff.added))
+        if diff.removed:
+            context.log.warning("baseline interfaces gone: %s", list(diff.removed))
+        yield from diff_metrics(
+            diff,
+            "interfaces_unexpected",
+            "interfaces_missing",
+            help_unexpected=_HELP_INTERFACES_UNEXPECTED,
+            help_missing=_HELP_INTERFACES_MISSING,
+        )
+
+    def _firewall(self, context: Context, timeout: float) -> Iterator[Metric]:
+        """Report the nftables ruleset shape and whether it changed."""
+        result = run_command(["nft", "-j", "list", "ruleset"], timeout=timeout)
+        if not result.ok:
+            yield gauge(
+                "tool_unavailable", 1, labels={"tool": "nft"}, help_text=_HELP_TOOL
+            )
+            return
+        yield gauge("tool_unavailable", 0, labels={"tool": "nft"}, help_text=_HELP_TOOL)
+        objects = self._ruleset_objects(result.stdout)
+        rules = sum(1 for item in objects if "rule" in item)
+        accept = sum(1 for item in objects if self._is_open_input_chain(item))
+        yield gauge("firewall_rules", rules, help_text=_HELP_FIREWALL_RULES)
+        yield gauge("firewall_input_policy_accept", accept, help_text=_HELP_FIREWALL_ACCEPT)
+        digest = sha256_text(self._ruleset_fingerprint(objects, result.stdout))
+        changed = context.baseline.diff_value("firewall_ruleset", digest)
+        if changed is None:
+            return
+        if changed:
+            context.log.warning("nftables ruleset differs from the baseline")
+        yield gauge(
+            "firewall_ruleset_changed",
+            1 if changed else 0,
+            help_text=_HELP_FIREWALL_CHANGED,
+            anomaly=True,
+        )
+
+    @staticmethod
+    def _ruleset_objects(payload: str) -> list[dict[str, Any]]:
+        """Return the nftables JSON objects, or an empty list on bad output."""
+        try:
+            document = loads(payload)
+        except (JSONDecodeError, ValueError):
+            return []
+        if not isinstance(document, dict):
+            return []
+        items = document.get("nftables")
+        if not isinstance(items, list):
+            return []
+        return [item for item in items if isinstance(item, dict)]
+
+    @staticmethod
+    def _ruleset_fingerprint(objects: Sequence[dict[str, Any]], payload: str) -> str:
+        """Build the text whose hash identifies the ruleset.
+
+        The `metainfo` object carries the nft version, which changes when
+        the package is upgraded without a single rule moving; tracking it
+        here would raise an alert that belongs to the `packages` collector.
+        """
+        if not objects:
+            return payload
+        kept = [item for item in objects if "metainfo" not in item]
+        try:
+            return dumps(kept, sort_keys=True)
+        except (TypeError, ValueError):
+            return payload
+
+    @staticmethod
+    def _is_open_input_chain(item: Mapping[str, Any]) -> bool:
+        """Tell whether an nftables object is a filter input chain set to accept."""
+        chain = item.get("chain")
+        if not isinstance(chain, dict):
+            return False
+        return (
+            chain.get("type") == "filter"
+            and chain.get("hook") == "input"
+            and chain.get("policy") == "accept"
+        )
+
+    def _routing(self, context: Context) -> Iterator[Metric]:
+        """Report the ARP table, the default route and the gateway MAC."""
+        neighbours = self._arp_table()
+        yield gauge("arp_entries", len(neighbours), help_text=_HELP_ARP)
+        route = self._default_route()
+        yield gauge(
+            "default_route_present", 0 if route is None else 1, help_text=_HELP_ROUTE_PRESENT
+        )
+        if route is None:
+            context.log.warning("no default route found in %s", _PROC_ROUTE)
+            return
+        interface, gateway = route
+        changed = context.baseline.diff_value("default_route", f"{interface} via {gateway}")
+        if changed is not None:
+            if changed:
+                context.log.warning("default route is now %s via %s", interface, gateway)
+            yield gauge(
+                "default_route_changed",
+                1 if changed else 0,
+                help_text=_HELP_ROUTE_CHANGED,
+                anomaly=True,
+            )
+        mac = neighbours.get(gateway)
+        if mac is None:
+            return
+        moved = context.baseline.diff_value("gateway_mac", mac)
+        if moved is None:
+            return
+        if moved:
+            context.log.warning("default gateway %s now answers from MAC %s", gateway, mac)
+        yield gauge(
+            "gateway_mac_changed", 1 if moved else 0, help_text=_HELP_GATEWAY_MAC, anomaly=True
+        )
+
+    @staticmethod
+    def _arp_table() -> dict[str, str]:
+        """Return the ARP table as an address to MAC mapping."""
+        table: dict[str, str] = {}
+        for line in read_lines(_PROC_ARP)[1:]:
+            fields = line.split()
+            if len(fields) < 4:
+                continue
+            table[fields[0]] = fields[3].lower()
+        return table
+
+    @staticmethod
+    def _default_route() -> tuple[str, str] | None:
+        """Return the interface and gateway of the default route, if any."""
+        for line in read_lines(_PROC_ROUTE)[1:]:
+            fields = line.split()
+            if len(fields) < 4 or fields[1] != "00000000":
+                continue
+            try:
+                flags = int(fields[3], 16)
+            except ValueError:
+                continue
+            if not flags & _RTF_GATEWAY:
+                continue
+            gateway = _hex_to_ip(fields[2])
+            if gateway is None:
+                continue
+            return fields[0], gateway
+        return None

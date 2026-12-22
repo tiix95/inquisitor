@@ -1,0 +1,85 @@
+[Unit]
+Description=Inquisitor HIDS collection (%i tier)
+Documentation=file:/usr/share/doc/inquisitor/README.md
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/inquisitor/inquisitor-run %i
+TimeoutStartSec=1800
+
+# Inquisitor inspects the host, so it runs as root: reading /etc/shadow, the
+# exe link of another user's process or the nftables ruleset is exactly what
+# an unprivileged account must not be able to do. The capability bounding
+# set below is the real privilege boundary, not the uid.
+User=root
+Group=root
+
+# Directories
+StateDirectory=inquisitor
+StateDirectoryMode=0700
+
+# Filesystem: everything read-only except what the agent must write.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/inquisitor
+ReadWritePaths=-/var/lib/prometheus/node-exporter
+
+# ProtectHome must stay read-only and not "yes": the accounts collector reads
+# ~/.ssh/authorized_keys, which is a prime persistence location.
+ProtectHome=read-only
+
+# PrivateTmp and PrivateDevices are deliberately OFF. With them on, the agent
+# would inspect its own empty /tmp, /var/tmp and /dev/shm instead of the
+# host's, and execution from a temporary directory is one of the signals this
+# agent exists to catch.
+PrivateTmp=no
+PrivateDevices=no
+
+# ProtectProc and ProcSubset are deliberately left at their permissive values:
+# the process collector must see every process in /proc, not only its own.
+ProtectProc=default
+ProcSubset=all
+
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=no
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+
+# Privileges: no root powers beyond the five the collectors actually need.
+# DAC_READ_SEARCH to read /etc/shadow and every packaged file, SYS_PTRACE for
+# the exe link of another user's process, NET_ADMIN for the nftables ruleset,
+# AUDIT_READ for the auditd status, SYSLOG for the kernel ring buffer.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_NET_ADMIN CAP_AUDIT_READ CAP_SYSLOG
+AmbientCapabilities=
+
+# Syscalls
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @clock @swap @reboot @obsolete @cpu-emulation @raw-io @module
+
+# Network: no socket is ever opened to a peer. AF_NETLINK is required by ss
+# and nft, which talk to the kernel, not to the network.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
+
+# Misc
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+UMask=0022
+KeyringMode=private
+
+# Resource limits: a collection run must never starve the host it watches.
+# The ceiling is sized for the daily tier, which holds the full setuid
+# inventory of the filesystem in memory and runs dpkg -V: an agent killed by
+# the OOM reaper is worse than an agent using 300 MB once a day.
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=50%
+MemoryMax=512M

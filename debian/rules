@@ -1,0 +1,25 @@
+#!/usr/bin/make -f
+
+export DH_VERBOSE = 1
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	@# Nothing to build: the Python source is installed as-is
+
+override_dh_auto_test:
+	@# Tests run separately, never during packaging
+
+override_dh_auto_install:
+	$(MAKE) install DESTDIR=$(CURDIR)/debian/inquisitor PREFIX=/usr
+	find $(CURDIR)/debian/inquisitor -name '__pycache__' -type d \
+	    -exec rm -rf {} + 2>/dev/null || true
+
+override_dh_installsystemd:
+	@# Timers are enabled by postinst, which also handles the baseline notice
+
+override_dh_compress:
+	@# Keep the Markdown readable in place: the units point at README.md with
+	@# a file: URI, and a gzipped target would make that reference useless
+	dh_compress -X.md

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Inquisitor command line entry point.
+# python3 -I isolates the interpreter: PYTHONPATH and the user site directory
+# are ignored, so a writable directory cannot inject code into a root agent.
+set -eu
+exec python3 -I -m inquisitor "$@"

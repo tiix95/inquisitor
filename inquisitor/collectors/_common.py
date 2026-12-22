@@ -1,0 +1,85 @@
+"""Helpers shared by several collectors.
+
+Not a collector: nothing here is registered, and load_collectors() never
+imports this module directly. It holds the patterns that showed up in more
+than one probe, so the rule they encode is written down once.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Iterable
+
+from ..baseline import SetDiff
+from ..metrics import Metric, gauge
+from ..util import file_mtime, file_size, is_regular_file, sha256_file
+
+#: Above this size a file is tracked by size and mtime instead of by hash,
+#: so a collector never reads a kernel image to the last byte.
+DEFAULT_MAX_HASH_BYTES = 4 * 1024 * 1024
+
+#: How many offending entries a collector names in the journal per finding.
+MAX_LOGGED_ENTRIES = 20
+
+
+def diff_metrics(
+    diff: SetDiff,
+    unexpected_name: str,
+    missing_name: str,
+    *,
+    help_unexpected: str = "",
+    help_missing: str = "",
+) -> list[Metric]:
+    """Turn a baseline difference into its two standard metrics.
+
+    Returns nothing at all while no baseline has been captured: on a first
+    run every entry would look new, and an agent that cries wolf on day one
+    is an agent nobody reads on day thirty.
+    """
+    if not diff.known:
+        return []
+    return [
+        gauge(
+            unexpected_name,
+            len(diff.added),
+            help_text=help_unexpected,
+            anomaly=True,
+        ),
+        gauge(missing_name, len(diff.removed), help_text=help_missing),
+    ]
+
+
+def stat_entry(path: Path) -> str:
+    """Describe a file by path, size and mtime, without reading it."""
+    return f"{path}:{file_size(path)}:{int(file_mtime(path) or 0)}"
+
+
+def hash_entry(path: Path, *, max_bytes: int = DEFAULT_MAX_HASH_BYTES) -> str:
+    """Describe a file by path and content hash, size and mtime when large.
+
+    Hashing is what catches an edit that preserves size and timestamps, but
+    a boot image is tens of megabytes: above max_bytes the cheaper
+    description is used rather than no description at all.
+    """
+    size = file_size(path)
+    if size is None:
+        return f"{path}:absent"
+    if size > max_bytes:
+        return stat_entry(path)
+    digest = sha256_file(path)
+    return f"{path}:{digest}" if digest else f"{path}:unreadable"
+
+
+def sample(entries: Iterable[str], *, limit: int = MAX_LOGGED_ENTRIES) -> str:
+    """Return a bounded, printable sample of a set of entries.
+
+    Findings are logged, never labelled, and the journal is not the place to
+    dump ten thousand paths either: the first few name the problem and the
+    aggregated gauge carries the count.
+    """
+    return ", ".join(sorted(entries)[:limit])
+
+
+def iter_files(paths: Iterable[Path]) -> list[Path]:
+    """Keep the regular files of a path list, sorted and deduplicated."""
+    return sorted({path for path in paths if is_regular_file(path)})

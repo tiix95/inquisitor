@@ -1,0 +1,13 @@
+[Unit]
+Description=Inquisitor HIDS slow collection schedule
+Documentation=file:/usr/share/doc/inquisitor/README.md
+
+[Timer]
+Unit=inquisitor@slow.service
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target
