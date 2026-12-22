@@ -1,3 +1,17 @@
+inquisitor (0.4.0) unstable; urgency=medium
+
+  * New process option temp_exec_allowed, empty by default: glob patterns
+    for executables a known tool legitimately places in a temporary
+    directory. Ansible is the usual case, since a become towards an
+    unprivileged account pushes its module payload to /var/tmp instead of
+    ~/.ansible/tmp. A match is counted in the new exe_in_temp_allowed
+    gauge, which carries no anomaly flag, rather than in exe_in_temp, so
+    the execution stays visible without alerting. Pointing Ansible's
+    remote_tmp outside temp_dirs remains the better fix: every pattern
+    here is also a place an attacker can choose to land in.
+
+ -- tiix <contact@tiix.wtf>  Tue, 22 Dec 2026 16:40:00 +0100
+
 inquisitor (0.3.0) unstable; urgency=medium
 
   * New fail2ban collector: service and server liveness, jail inventory

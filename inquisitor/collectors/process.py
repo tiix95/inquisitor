@@ -18,6 +18,14 @@ Options (section [process] of the configuration):
       Directories considered temporary. Used both for `exe_in_temp`, where
       each entry becomes a bounded `dir` label, and for the root working
       directory check.
+  temp_exec_allowed
+      Glob patterns, empty by default, matching executable paths inside a
+      temporary directory that a tool legitimately produces: a configuration
+      management run unpacking a module under /var/tmp, typically. A match
+      is counted in `exe_in_temp_allowed` instead of `exe_in_temp`, so it
+      stops raising an anomaly without becoming invisible. Keep each pattern
+      as narrow as the tool allows, because a pattern is also a place an
+      attacker can choose to land in.
   allowed_exe_prefixes
       Path prefixes a legitimate binary is expected to live under. Anything
       else feeds `exe_unexpected_path`.
@@ -36,6 +44,7 @@ Options (section [process] of the configuration):
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from os import readlink
 from pathlib import Path
 from typing import ClassVar, Iterator, Mapping, Sequence
@@ -60,6 +69,9 @@ _HELP_THREADS = "Total number of threads across all processes"
 _HELP_EXE_DELETED = "Processes whose executable was deleted from disk"
 _HELP_MEMFD = "Processes executed from an anonymous memory file descriptor"
 _HELP_EXE_IN_TEMP = "Processes whose executable lives in a temporary directory"
+_HELP_EXE_IN_TEMP_ALLOWED = (
+    "Processes executing from a temporary path matched by temp_exec_allowed"
+)
 _HELP_EXE_UNEXPECTED = "Processes whose executable lives outside the allowed path prefixes"
 _HELP_IMPOSTOR = "Processes impersonating a kernel thread"
 _HELP_ROOT_CWD = "Root processes working from a temporary or home directory"
@@ -147,6 +159,17 @@ def _has_prefix(path: str, prefixes: Sequence[str]) -> str | None:
     return None
 
 
+def _matches_any(path: str, patterns: Sequence[str]) -> bool:
+    """Tell whether a path matches one of the shell style patterns.
+
+    Matching is fnmatch, so `*` also crosses directory separators: the
+    pattern /var/tmp/ansible-tmp-*/* matches any depth under the directory,
+    not just its immediate children. Patterns are therefore wider than they
+    look, which is a reason to keep them specific rather than convenient.
+    """
+    return any(pattern and fnmatch(path, pattern) for pattern in patterns)
+
+
 def _looks_like_kernel_thread(comm: str, names: Sequence[str]) -> bool:
     """Tell whether a comm matches one of the kernel thread name prefixes."""
     return any(comm.startswith(name) for name in names if name)
@@ -206,6 +229,7 @@ class ProcessCollector(Collector):
     description = "Running processes, deleted binaries and impostor threads"
     defaults: ClassVar[Mapping[str, str]] = {
         "temp_dirs": "/tmp, /dev/shm, /var/tmp",
+        "temp_exec_allowed": "",
         "allowed_exe_prefixes": "/usr, /bin, /sbin, /opt, /snap, /srv",
         "home_prefixes": "/home",
         "kernel_thread_names": (
@@ -225,6 +249,7 @@ class ProcessCollector(Collector):
     def _scan(self, context: Context) -> list[Metric]:
         """Read every process once, then score the records."""
         temp_dirs = context.option_list("temp_dirs")
+        temp_allowed = context.option_list("temp_exec_allowed")
         allowed = context.option_list("allowed_exe_prefixes")
         homes = context.option_list("home_prefixes")
         thread_names = context.option_list("kernel_thread_names")
@@ -238,6 +263,7 @@ class ProcessCollector(Collector):
         comms = {info.pid: info.comm for info in processes}
 
         in_temp = {directory: 0 for directory in temp_dirs}
+        in_temp_allowed = {directory: 0 for directory in temp_dirs}
         deleted = 0
         memfd = 0
         unexpected_path = 0
@@ -269,8 +295,13 @@ class ProcessCollector(Collector):
             elif info.exe.target is not None:
                 directory = _has_prefix(info.exe_path, temp_dirs)
                 if directory is not None:
-                    in_temp[directory] += 1
-                    self._warn(context, info, "executable lives in a temporary directory")
+                    if _matches_any(info.exe_path, temp_allowed):
+                        in_temp_allowed[directory] += 1
+                    else:
+                        in_temp[directory] += 1
+                        self._warn(
+                            context, info, "executable lives in a temporary directory"
+                        )
                 elif _has_prefix(info.exe_path, allowed) is None:
                     unexpected_path += 1
                     self._warn(context, info, "executable lives outside the allowed prefixes")
@@ -324,6 +355,15 @@ class ProcessCollector(Collector):
                 anomaly=True,
             )
             for directory, count in sorted(in_temp.items())
+        )
+        metrics.extend(
+            gauge(
+                "exe_in_temp_allowed",
+                count,
+                labels={"dir": directory},
+                help_text=_HELP_EXE_IN_TEMP_ALLOWED,
+            )
+            for directory, count in sorted(in_temp_allowed.items())
         )
         return metrics
 
