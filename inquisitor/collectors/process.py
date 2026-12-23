@@ -6,6 +6,13 @@ a binary that was deleted or never existed on disk, a binary executed from
 a temporary directory or from outside the packaged tree, a process wearing
 a kernel thread name, a root shell sitting in /tmp, an unexpected tracer.
 
+The kernel marks the exe link of an upgraded daemon as deleted exactly like
+the one of a binary that erased itself, so the two are told apart by the
+path: a package upgrade puts a new inode back at the same path, while a
+self-deleting binary leaves nothing there. Only the second case feeds
+`exe_deleted`; the first one is counted in `exe_replaced`, which is a
+restart to schedule, not an intrusion.
+
 Only aggregated counters leave this collector: a label per PID would blow
 up the time series database on the first fork bomb, so every detail goes to
 the log instead.
@@ -67,6 +74,9 @@ _HELP_ROOT = "Number of processes running with an effective UID of 0"
 _HELP_ZOMBIE = "Number of processes in the zombie state"
 _HELP_THREADS = "Total number of threads across all processes"
 _HELP_EXE_DELETED = "Processes whose executable was deleted from disk"
+_HELP_EXE_REPLACED = (
+    "Processes running an old inode whose executable path still exists on disk"
+)
 _HELP_MEMFD = "Processes executed from an anonymous memory file descriptor"
 _HELP_EXE_IN_TEMP = "Processes whose executable lives in a temporary directory"
 _HELP_EXE_IN_TEMP_ALLOWED = (
@@ -108,8 +118,11 @@ class _ProcessInfo:  # pylint: disable=too-many-instance-attributes
     cwd: _Link
 
     @property
-    def exe_deleted(self) -> bool:
+    def exe_unlinked(self) -> bool:
         """True when a binary that lived on disk has been unlinked.
+
+        Says nothing yet about why: an upgrade and a self-deletion both end
+        up here, and `_still_on_disk` is what separates them.
 
         The kernel also marks an anonymous memory file as deleted, which is
         reported by `memfd_exec` instead: keeping the two counters disjoint
@@ -146,6 +159,27 @@ def _read_link(path: Path) -> _Link:
         return _Link(target=None, denied=True)
     except OSError:
         return _Link(target=None, denied=False)
+
+
+def _still_on_disk(path: str) -> bool:
+    """Tell whether the executable path still holds a file.
+
+    Only the path is checked, never its content: a package upgrade puts a
+    fresh inode back where the running one was, so the path answers again,
+    while a binary that unlinked itself leaves nothing to stat. An attacker
+    overwriting his own binary in place lands on the upgrade side, which is
+    why `exe_replaced` keeps being counted and logged instead of dropped.
+
+    An unreadable path is not a proof of deletion, so doubt counts as still
+    present: a missed restart is cheaper than a fabricated intrusion.
+    """
+    try:
+        Path(path).stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _has_prefix(path: str, prefixes: Sequence[str]) -> str | None:
@@ -265,6 +299,7 @@ class ProcessCollector(Collector):
         in_temp = {directory: 0 for directory in temp_dirs}
         in_temp_allowed = {directory: 0 for directory in temp_dirs}
         deleted = 0
+        replaced = 0
         memfd = 0
         unexpected_path = 0
         impostors = 0
@@ -286,9 +321,18 @@ class ProcessCollector(Collector):
                     escalated += 1
             if info.exe.denied:
                 unreadable += 1
-            if info.exe_deleted:
-                deleted += 1
-                self._warn(context, info, "executable was deleted from disk")
+            if info.exe_unlinked:
+                if _still_on_disk(info.exe_path):
+                    replaced += 1
+                    self._note(
+                        context,
+                        info,
+                        "executable was replaced on disk, restart the service "
+                        "to drop the old inode",
+                    )
+                else:
+                    deleted += 1
+                    self._warn(context, info, "executable was deleted from disk")
             if info.from_memfd:
                 memfd += 1
                 self._warn(context, info, "executed from an anonymous memory file")
@@ -322,6 +366,7 @@ class ProcessCollector(Collector):
 
         metrics = [
             gauge("exe_deleted", deleted, help_text=_HELP_EXE_DELETED, anomaly=True),
+            gauge("exe_replaced", replaced, help_text=_HELP_EXE_REPLACED),
             gauge("memfd_exec", memfd, help_text=_HELP_MEMFD, anomaly=True),
             gauge(
                 "exe_unexpected_path",
@@ -371,6 +416,17 @@ class ProcessCollector(Collector):
     def _warn(context: Context, info: _ProcessInfo, reason: str) -> None:
         """Log the detail of one finding, which never becomes a label."""
         context.log.warning(
+            "pid %d (%s, exe=%s): %s",
+            info.pid,
+            info.comm,
+            info.exe.target or "unresolved",
+            reason,
+        )
+
+    @staticmethod
+    def _note(context: Context, info: _ProcessInfo, reason: str) -> None:
+        """Log a finding that is an operations fact, not an anomaly."""
+        context.log.info(
             "pid %d (%s, exe=%s): %s",
             info.pid,
             info.comm,
