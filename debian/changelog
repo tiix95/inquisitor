@@ -1,3 +1,16 @@
+inquisitor (0.6.1) unstable; urgency=medium
+
+  * The fail2ban collector reaches its socket again. fail2ban-client checks
+    the socket with access(W_OK) before connecting to it, a check that fails
+    on a read-only mount whatever the uid, so ProtectSystem=strict made
+    every query come back as a refusal with a message about root on hosts
+    where fail2ban runs. The unit now lists /run/fail2ban as an optional
+    writable path; a socket placed elsewhere needs a drop-in adding its
+    directory. Connecting to a unix socket is not affected by the read-only
+    mount, which is why systemctl needed no rule of its own.
+
+ -- tiix <contact@tiix.wtf>  Wed, 23 Dec 2026 22:58:00 +0100
+
 inquisitor (0.6.0) unstable; urgency=medium
 
   * The process collector tells a self-deleting binary from an upgraded

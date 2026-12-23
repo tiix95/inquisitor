@@ -23,6 +23,14 @@ StateDirectoryMode=0700
 ProtectSystem=strict
 ReadWritePaths=/var/lib/inquisitor
 ReadWritePaths=-/var/lib/prometheus/node-exporter
+# /run/fail2ban is writable for one reason: fail2ban-client checks the socket
+# with access(W_OK) before connecting to it, and that check fails on a
+# read-only mount whatever the uid, so strict would make the fail2ban
+# collector report a refusal on every host where fail2ban runs. Optional, the
+# directory only exists while fail2ban does. Connecting to a unix socket does
+# not need this, which is why systemctl keeps working without a rule of its
+# own.
+ReadWritePaths=-/run/fail2ban
 
 # ProtectHome must stay read-only and not "yes": the accounts collector reads
 # ~/.ssh/authorized_keys, which is a prime persistence location.

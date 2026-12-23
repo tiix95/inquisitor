@@ -70,6 +70,13 @@ plus 20 par jail. Le label `jail`, lui, est borné par `max_jails`.
   à 1 et rien d'autre. Tant que `fail2ban_expected` reste à `false`, un
   fail2ban qui vient de mourir est indiscernable d'un fail2ban jamais
   installé.
+- **Une socket fail2ban hors de `/run/fail2ban`** fait remonter
+  `query_refused` avec un `stderr` qui parle de droits root alors que l'agent
+  est déjà root : `fail2ban-client` teste la socket par un `access(W_OK)`
+  avant de s'y connecter, et ce test échoue sur un montage en lecture seule
+  quel que soit l'uid. L'unit rend `/run/fail2ban` inscriptible pour cette
+  seule raison ; un autre emplacement demande un drop-in qui l'ajoute à
+  `ReadWritePaths`.
 
 ## Pour aller plus loin
 

@@ -118,7 +118,7 @@ AmbientCapabilities=
 NoNewPrivileges=yes
 ```
 
-Le reste de l'unit est serré en conséquence : `ProtectSystem=strict` avec `/var/lib/inquisitor` comme seul chemin inscriptible, `RestrictAddressFamilies=AF_UNIX AF_NETLINK` (aucune socket vers un pair ; `AF_NETLINK` sert à `ss` et `nft`, qui parlent au noyau), `IPAddressDeny=any`, `MemoryDenyWriteExecute=yes`, filtre d'appels système, `Nice=10`, `IOSchedulingClass=idle`, `CPUQuota=50%`, `MemoryMax=512M`.
+Le reste de l'unit est serré en conséquence : `ProtectSystem=strict` avec `/var/lib/inquisitor` pour seul chemin inscriptible obligatoire, `RestrictAddressFamilies=AF_UNIX AF_NETLINK` (aucune socket vers un pair ; `AF_NETLINK` sert à `ss` et `nft`, qui parlent au noyau), `IPAddressDeny=any`, `MemoryDenyWriteExecute=yes`, filtre d'appels système, `Nice=10`, `IOSchedulingClass=idle`, `CPUQuota=50%`, `MemoryMax=512M`.
 
 Quatre durcissements sont volontairement **désactivés**, parce qu'ils aveugleraient l'agent :
 
@@ -130,6 +130,8 @@ Quatre durcissements sont volontairement **désactivés**, parce qu'ils aveugler
 | `ProtectHome` | `read-only`, pas `yes` | Le collecteur `accounts` doit lire les `~/.ssh/authorized_keys`, un emplacement de persistance de premier plan. |
 
 `ProtectKernelLogs=no` suit la même logique : le collecteur `logs` compte les messages du noyau via le journal.
+
+Deux chemins inscriptibles s'ajoutent à `/var/lib/inquisitor`, tous deux optionnels, donc sans effet quand le répertoire n'existe pas : `/var/lib/prometheus/node-exporter` pour y déposer les fichiers `.prom`, et `/run/fail2ban` parce que `fail2ban-client` vérifie sa socket par un `access(W_OK)` avant de s'y connecter, test qui échoue sur un montage en lecture seule quel que soit l'uid. Sans cette ligne, le collecteur `fail2ban` signalerait un refus de requête sur tout hôte où fail2ban tourne. Une socket fail2ban placée ailleurs demande un drop-in avec le chemin correspondant.
 
 ## Utilisation
 
