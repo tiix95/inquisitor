@@ -7,7 +7,7 @@
 | Labels | aucun |
 | Anomalie | non |
 | Alerte | aucune |
-| Option | aucune |
+| Option | `dynamic_interfaces` |
 
 ## Ce qu'elle mesure
 
@@ -16,6 +16,11 @@ Nombre d'interfaces réseau présentes dans la baseline mais absentes de
 débranchée, pont démonté, pile de conteneurs arrêtée. C'est le pendant de
 [`inquisitor_network_interfaces_unexpected`](inquisitor_network_interfaces_unexpected.md).
 La métrique n'est émise qu'une fois la baseline capturée.
+
+Les noms correspondant à un motif de `dynamic_interfaces`, dans la section
+`[network]`, sont retirés de la liste comparée : une interface exemptée qui
+disparaît ne compte pas ici. Leur nombre reste visible dans
+[`inquisitor_network_interfaces_dynamic`](inquisitor_network_interfaces_dynamic.md).
 
 ## Alerte associée
 
@@ -38,3 +43,10 @@ absence. La clé `interfaces` de la baseline donne la liste de référence.
 
 Une interface retirée volontairement reste comptée tant que la référence n'est
 pas à jour : recapturez-la avec `inquisitor baseline --collector network`.
+
+C'est aussi le cas après avoir renseigné `dynamic_interfaces`. Les noms
+exemptés sortent de la liste observée, mais ceux qu'une baseline plus ancienne
+contient déjà y restent : ils sont alors vus comme disparus et comptent ici
+indéfiniment. Recapturez la baseline juste après avoir posé l'option, avec
+`inquisitor baseline --collector network`, pour que la référence ne contienne
+plus que des noms stables.

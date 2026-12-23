@@ -10,12 +10,28 @@ Options, declared in the [network] configuration section:
 
 - `allowed_listen_ports` (default empty): comma separated list of the
   endpoints this host is expected to listen on, written `proto/port`
-  (`tcp/22`) or as a bare `port` matching any protocol. When set, it is
-  what `listen_unexpected` and `listen_missing` are computed against;
-  when empty, the committed baseline is used instead.
+  (`tcp/22`), `proto/low-high` (`tcp/5900-5999`, the VNC consoles of a
+  hypervisor), or without a protocol to cover every protocol. When set, it
+  is what `listen_unexpected` and `listen_missing` are computed against;
+  when empty, the committed baseline is used instead. A single port is
+  allowed and expected, so it feeds `listen_missing` while it is not
+  listening; a range only allows, since nothing says a host should listen
+  on every port it covers. An entry that is neither a port nor a range is
+  dropped with a warning naming it, rather than becoming an endpoint
+  nothing can ever match.
 - `command_timeout` (default 5): seconds allowed to `ss` and `nft`. This
   collector runs every minute with a sub-second budget, so it must not
   inherit the generous default timeout of `run_command`.
+- `dynamic_interfaces` (default empty): glob patterns matching interface
+  names the host creates and destroys on its own, the tap of a virtual
+  machine (`vnet*`) or of a container being the usual case. Such a name
+  carries no meaning across reboots, so a matching interface stays out of
+  the baseline comparison, and its promiscuous flag, which a bridged tap
+  always carries, is counted in `promiscuous_dynamic` instead of
+  `promiscuous_interfaces`. Nothing is hidden: `interfaces_dynamic` and
+  `promiscuous_dynamic` keep the exempted count visible, and the names go
+  to the journal at info level. Keep each pattern as narrow as the host
+  allows, because an exempted name is also a name an attacker can pick.
 """
 
 from __future__ import annotations
@@ -28,7 +44,7 @@ from typing import Any, ClassVar, Iterable, Iterator, Mapping, Sequence
 
 from ..metrics import Metric, gauge
 from ..registry import Collector, Context, Tier, register
-from ..util import read_lines, run_command, sha256_text
+from ..util import matches_any, read_lines, run_command, sha256_text
 from ._common import diff_metrics
 
 _SYS_NET = Path("/sys/class/net")
@@ -73,7 +89,11 @@ _HELP_LISTEN_MISSING = "Expected listening endpoints that are not listening any 
 _HELP_ESTABLISHED = "Established TCP connections"
 _HELP_ESTABLISHED_PUBLIC = "Established TCP connections whose peer is a public address"
 _HELP_PROMISC = "Network interfaces in promiscuous mode"
+_HELP_PROMISC_DYNAMIC = (
+    "Interfaces in promiscuous mode whose name matches dynamic_interfaces"
+)
 _HELP_INTERFACES = "Network interfaces present on the host"
+_HELP_INTERFACES_DYNAMIC = "Interfaces whose name matches dynamic_interfaces"
 _HELP_INTERFACES_UNEXPECTED = "Network interfaces absent from the baseline"
 _HELP_INTERFACES_MISSING = "Baseline network interfaces that have disappeared"
 _HELP_FIREWALL_RULES = "Rules in the nftables ruleset"
@@ -141,21 +161,99 @@ def _is_public(address: str) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _PortRule:
+    """One parsed entry of `allowed_listen_ports`."""
+
+    raw: str
+    proto: str | None
+    low: int
+    high: int
+
+    @property
+    def expects(self) -> bool:
+        """True when the rule names a single port, which is then expected.
+
+        A rule spanning several ports allows them without expecting any of
+        them: nothing says a host running three virtual machines should
+        listen on all of 5900-5999, so a range never feeds `listen_missing`.
+        """
+        return self.low == self.high
+
+    def covers(self, proto: str, port: int) -> bool:
+        """Tell whether an observed endpoint falls under this rule."""
+        if self.proto is not None and self.proto != proto:
+            return False
+        return self.low <= port <= self.high
+
+
+def _parse_port_rule(entry: str) -> _PortRule | None:
+    """Parse one allowed endpoint, None when it is not a port or a range.
+
+    Four shapes are accepted: `port`, `proto/port`, `low-high` and
+    `proto/low-high`. Without a protocol the rule covers every protocol.
+    """
+    proto, _, spec = entry.rpartition("/")
+    low_text, dash, high_text = spec.partition("-")
+    if not dash:
+        high_text = low_text
+    try:
+        low = int(low_text, 10)
+        high = int(high_text, 10)
+    except ValueError:
+        return None
+    if not 0 < low <= high <= 65535:
+        return None
+    return _PortRule(raw=entry, proto=proto or None, low=low, high=high)
+
+
+def _parse_port_rules(entries: Sequence[str]) -> tuple[list[_PortRule], list[str]]:
+    """Split the option into usable rules and entries to complain about.
+
+    An unparsable entry is dropped rather than silently turned into an
+    endpoint nothing can ever match. When none of them parses, the caller
+    is left with no rule at all and falls back on the baseline: a mistyped
+    option must not make every listening socket unexpected.
+    """
+    rules: list[_PortRule] = []
+    invalid: list[str] = []
+    for entry in entries:
+        rule = _parse_port_rule(entry)
+        if rule is None:
+            invalid.append(entry)
+        else:
+            rules.append(rule)
+    return rules, invalid
+
+
 def _confront_allowed(
-    keys: Iterable[str], allowed: Sequence[str]
+    keys: Iterable[str], rules: Sequence[_PortRule]
 ) -> tuple[set[str], set[str]]:
-    """Compare observed `proto/port` keys with the allowed endpoints."""
-    observed = set(keys)
-    ports = {entry.split("/", 1)[1] for entry in observed}
-    exact = {entry for entry in allowed if "/" in entry}
-    bare = {entry for entry in allowed if "/" not in entry}
-    unexpected = {
-        key
-        for key in observed
-        if key not in exact and key.split("/", 1)[1] not in bare
+    """Compare observed `proto/port` keys with the allowed endpoints.
+
+    Returns what is listening without being allowed, and what is expected
+    without listening.
+    """
+    observed: list[tuple[str, str, int]] = []
+    unexpected: set[str] = set()
+    for key in set(keys):
+        proto, _, port_text = key.partition("/")
+        try:
+            port = int(port_text, 10)
+        except ValueError:
+            unexpected.add(key)
+            continue
+        observed.append((key, proto, port))
+
+    for key, proto, port in observed:
+        if not any(rule.covers(proto, port) for rule in rules):
+            unexpected.add(key)
+    missing = {
+        rule.raw
+        for rule in rules
+        if rule.expects
+        and not any(rule.covers(proto, port) for _, proto, port in observed)
     }
-    missing = {entry for entry in exact if entry not in observed}
-    missing |= {entry for entry in bare if entry not in ports}
     return unexpected, missing
 
 
@@ -169,6 +267,7 @@ class NetworkCollector(Collector):
     defaults: ClassVar[Mapping[str, str]] = {
         "allowed_listen_ports": "",
         "command_timeout": "5",
+        "dynamic_interfaces": "",
     }
 
     def collect(self, context: Context) -> Iterator[Metric]:
@@ -202,9 +301,14 @@ class NetworkCollector(Collector):
         )
         keys = {endpoint.key for endpoint in endpoints}
         diff = context.baseline.diff_set("listen", keys)
-        allowed = context.option_list("allowed_listen_ports")
-        if allowed:
-            unexpected, absent = _confront_allowed(keys, allowed)
+        rules, invalid = _parse_port_rules(context.option_list("allowed_listen_ports"))
+        if invalid:
+            context.log.warning(
+                "allowed_listen_ports entries ignored, neither a port nor a range: %s",
+                invalid,
+            )
+        if rules:
+            unexpected, absent = _confront_allowed(keys, rules)
             if unexpected:
                 context.log.warning("unexpected listening endpoints: %s", sorted(unexpected))
             if absent:
@@ -295,11 +399,14 @@ class NetworkCollector(Collector):
     @staticmethod
     def _interfaces(context: Context) -> Iterator[Metric]:
         """Report the interface inventory and any interface in promiscuous mode."""
+        patterns = context.option_list("dynamic_interfaces")
         try:
             entries = sorted(item.name for item in _SYS_NET.iterdir())
         except OSError:
             entries = []
+        dynamic = frozenset(name for name in entries if matches_any(name, patterns))
         promiscuous: list[str] = []
+        promiscuous_dynamic: list[str] = []
         for name in entries:
             raw = read_lines(_SYS_NET / name / "flags")
             if not raw:
@@ -308,15 +415,33 @@ class NetworkCollector(Collector):
                 flags = int(raw[0], 16)
             except ValueError:
                 continue
-            if flags & _IFF_PROMISC:
+            if not flags & _IFF_PROMISC:
+                continue
+            if name in dynamic:
+                promiscuous_dynamic.append(name)
+            else:
                 promiscuous.append(name)
         if promiscuous:
             context.log.warning("interfaces in promiscuous mode: %s", promiscuous)
+        if promiscuous_dynamic:
+            context.log.info(
+                "dynamic interfaces in promiscuous mode: %s", promiscuous_dynamic
+            )
         yield gauge("interfaces_total", len(entries), help_text=_HELP_INTERFACES)
+        yield gauge(
+            "interfaces_dynamic", len(dynamic), help_text=_HELP_INTERFACES_DYNAMIC
+        )
         yield gauge(
             "promiscuous_interfaces", len(promiscuous), help_text=_HELP_PROMISC, anomaly=True
         )
-        diff = context.baseline.diff_set("interfaces", entries)
+        yield gauge(
+            "promiscuous_dynamic",
+            len(promiscuous_dynamic),
+            help_text=_HELP_PROMISC_DYNAMIC,
+        )
+        diff = context.baseline.diff_set(
+            "interfaces", [name for name in entries if name not in dynamic]
+        )
         if diff.added:
             context.log.warning("interfaces not in baseline: %s", list(diff.added))
         if diff.removed:

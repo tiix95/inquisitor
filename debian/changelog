@@ -1,3 +1,30 @@
+inquisitor (0.7.0) unstable; urgency=medium
+
+  * The network collector can be told which interface names the host makes
+    up as it goes. A virtual machine tap is created and destroyed with its
+    guest and always carries the promiscuous flag once bridged, so on a
+    hypervisor promiscuous_interfaces never came back to zero and the
+    baseline comparison counted every tap that appeared or left. The new
+    dynamic_interfaces option of the [network] section takes glob patterns,
+    vnet* on libvirt, and a matching interface stays out of the baseline
+    comparison while its promiscuous flag is counted in the new
+    promiscuous_dynamic gauge, logged at info level. interfaces_dynamic
+    keeps the exempted count visible and interfaces_total still counts
+    every interface. Empty by default, so nothing changes until a host
+    declares its patterns.
+  * allowed_listen_ports accepts port ranges, written proto/low-high or
+    low-high: tcp/5900-5999 covers the VNC console of every virtual machine
+    on a hypervisor in one entry. A single port keeps being allowed and
+    expected, so it still raises listen_missing while nothing listens on
+    it, whereas a range only allows, nothing saying a host should listen on
+    every port it covers. An entry that is neither a port nor a range is
+    now dropped with a warning naming it, instead of becoming an endpoint
+    nothing can ever match.
+  * matches_any moves to inquisitor.util, where the network and process
+    collectors now share one glob matcher.
+
+ -- tiix <contact@tiix.wtf>  Wed, 23 Dec 2026 23:20:00 +0100
+
 inquisitor (0.6.1) unstable; urgency=medium
 
   * The fail2ban collector reaches its socket again. fail2ban-client checks

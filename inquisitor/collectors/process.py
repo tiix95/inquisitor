@@ -51,14 +51,13 @@ Options (section [process] of the configuration):
 from __future__ import annotations
 
 from dataclasses import dataclass
-from fnmatch import fnmatch
 from os import readlink
 from pathlib import Path
 from typing import ClassVar, Iterator, Mapping, Sequence
 
 from ..metrics import Metric, gauge
 from ..registry import Collector, Context, Tier, register
-from ..util import iter_pids, proc_file, read_text
+from ..util import iter_pids, matches_any, proc_file, read_text
 
 #: Suffix the kernel appends to the exe link of a deleted binary.
 _DELETED_SUFFIX = " (deleted)"
@@ -191,17 +190,6 @@ def _has_prefix(path: str, prefixes: Sequence[str]) -> str | None:
         if path == normalized or path.startswith(normalized + "/"):
             return prefix
     return None
-
-
-def _matches_any(path: str, patterns: Sequence[str]) -> bool:
-    """Tell whether a path matches one of the shell style patterns.
-
-    Matching is fnmatch, so `*` also crosses directory separators: the
-    pattern /var/tmp/ansible-tmp-*/* matches any depth under the directory,
-    not just its immediate children. Patterns are therefore wider than they
-    look, which is a reason to keep them specific rather than convenient.
-    """
-    return any(pattern and fnmatch(path, pattern) for pattern in patterns)
 
 
 def _looks_like_kernel_thread(comm: str, names: Sequence[str]) -> bool:
@@ -339,7 +327,7 @@ class ProcessCollector(Collector):
             elif info.exe.target is not None:
                 directory = _has_prefix(info.exe_path, temp_dirs)
                 if directory is not None:
-                    if _matches_any(info.exe_path, temp_allowed):
+                    if matches_any(info.exe_path, temp_allowed):
                         in_temp_allowed[directory] += 1
                     else:
                         in_temp[directory] += 1
