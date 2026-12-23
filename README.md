@@ -26,7 +26,7 @@ Inquisitor n'ouvre aucun port et ne fait tourner aucun démon réseau. Il est in
 | `persistence` | slow | Unités systemd et timers, unités utilisateur et linger, cron et at, init shell, hooks de boot et udev, images de boot, conteneurs privilégiés | ~24 |
 | `process` | fast | Binaires supprimés ou exécutés depuis la mémoire, exécution hors des préfixes autorisés, faux threads noyau, cwd suspect d'un processus root, traçage inattendu | ~14 |
 
-Le catalogue complet, métrique par métrique, est dans [docs/METRICS.md](docs/METRICS.md). Le détail de ce que chaque collecteur inspecte, contrôle par contrôle, est dans [docs/COLLECTORS.md](docs/COLLECTORS.md).
+La documentation détaillée est organisée comme l'agent : un répertoire par collecteur dans [docs/collectors/](docs/collectors/), et dans chaque répertoire une fiche par métrique, nommée du nom complet de la métrique. Chaque fiche dit ce que la métrique mesure, quelle alerte la couvre, quelles commandes lancer pour trouver la source du constat et quel faux positif régler. Le point d'entrée est [docs/README.md](docs/README.md).
 
 ## Les trois cadences
 
@@ -104,7 +104,7 @@ Deux façons de désactiver un collecteur, équivalentes :
 
 Désactiver un collecteur **supprime son fichier `.prom` au run suivant**. Sans cela, `node_exporter` continuerait de servir ses dernières valeurs comme si elles étaient fraîches, et une métrique périmée est pire qu'une métrique absente. Seuls les fichiers appartenant à un collecteur enregistré sont touchés.
 
-La référence faisant foi pour une option est le docstring en tête de `inquisitor/collectors/<nom>.py`, repris dans [docs/METRICS.md](docs/METRICS.md) et dans [docs/COLLECTORS.md](docs/COLLECTORS.md).
+La référence faisant foi pour une option est le docstring en tête de `inquisitor/collectors/<nom>.py`, repris dans le README du collecteur, par exemple [docs/collectors/packages/README.md](docs/collectors/packages/README.md).
 
 ## Pourquoi l'agent tourne en root
 
