@@ -112,8 +112,11 @@ groups:
         annotations:
           summary: "{{ $value }} process(es) running a deleted executable"
           description: >-
-            Expected briefly after a package upgrade, which is why this waits
-            ten minutes. Sustained, it is a binary that removed itself.
+            The executable path of these processes holds nothing at all, so
+            this is a binary that removed itself. A daemon kept on the old
+            inode by a package upgrade is counted in exe_replaced instead;
+            the ten minutes cover the short window where dpkg has unlinked
+            the file without having written the new one yet.
 
       - alert: InquisitorLoaderPreloadSet
         expr: inquisitor_kernel_preload_entries > 0

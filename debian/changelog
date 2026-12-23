@@ -1,3 +1,16 @@
+inquisitor (0.6.0) unstable; urgency=medium
+
+  * The process collector tells a self-deleting binary from an upgraded
+    one. The kernel marks both exe links as deleted, so the path decides:
+    a package upgrade puts a fresh inode back where the running one was
+    and is counted in the new inquisitor_process_exe_replaced, logged at
+    info level with the service to restart, while a path that holds
+    nothing at all keeps feeding inquisitor_process_exe_deleted and its
+    critical alert. Only the path is checked, never the content, so the
+    new counter stays exposed and logged rather than ignored.
+
+ -- tiix <contact@tiix.wtf>  Wed, 23 Dec 2026 22:25:00 +0100
+
 inquisitor (0.5.0) unstable; urgency=medium
 
   * Documentation is now laid out like the agent: one directory per

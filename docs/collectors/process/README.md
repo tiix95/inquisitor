@@ -1,6 +1,6 @@
 # Collecteur `process`
 
-Le collecteur `process` attrape l'exécution suspecte pendant qu'elle tourne encore : un binaire déposé puis effacé, un ELF exécuté depuis un descripteur mémoire anonyme, un implant qui se renomme `kworker/0:3` pour se fondre dans `ps`, un débogueur attaché à un démon pour en voler les secrets. Chaque processus de `/proc` est lu une seule fois (`/proc/PID/status`, plus les liens `exe` et, pour les processus root, `cwd`), puis les enregistrements sont évalués. Seuls des compteurs agrégés en sortent : un label par PID ferait exploser la base de séries temporelles à la première fork bomb, donc le détail (PID, `comm`, cible du lien `exe`) part dans le journal au niveau `warning`. Ce collecteur ne tient aucune baseline : tout ce qu'il signale est évalué à partir de la configuration.
+Le collecteur `process` attrape l'exécution suspecte pendant qu'elle tourne encore : un binaire déposé puis effacé, un ELF exécuté depuis un descripteur mémoire anonyme, un implant qui se renomme `kworker/0:3` pour se fondre dans `ps`, un débogueur attaché à un démon pour en voler les secrets. Chaque processus de `/proc` est lu une seule fois (`/proc/PID/status`, plus les liens `exe` et, pour les processus root, `cwd`), puis les enregistrements sont évalués. Seuls des compteurs agrégés en sortent : un label par PID ferait exploser la base de séries temporelles à la première fork bomb, donc le détail (PID, `comm`, cible du lien `exe`) part dans le journal au niveau `warning`, ou au niveau `info` quand la ligne décrit un fait d'exploitation et non un constat, comme pour `exe_replaced`. Ce collecteur ne tient aucune baseline : tout ce qu'il signale est évalué à partir de la configuration.
 
 Tier : `fast`, unité `inquisitor@fast.service`, toutes les minutes. Section de configuration : `[process]`.
 
@@ -20,6 +20,7 @@ Tier : `fast`, unité `inquisitor@fast.service`, toutes les minutes. Section de 
 | Métrique | Anomalie | Alerte | Ce qu'elle mesure |
 |---|---|---|---|
 | [`inquisitor_process_exe_deleted`](inquisitor_process_exe_deleted.md) | oui | `InquisitorDeletedBinaryRunning` (critical) | Processus dont l'exécutable a été supprimé du disque. |
+| [`inquisitor_process_exe_replaced`](inquisitor_process_exe_replaced.md) | non | aucune | Processus tournant sur un ancien inode dont le chemin de l'exécutable existe encore. |
 | [`inquisitor_process_memfd_exec`](inquisitor_process_memfd_exec.md) | oui | `InquisitorMemfdExecution` (critical) | Processus exécutés depuis un descripteur de fichier mémoire anonyme. |
 | [`inquisitor_process_exe_in_temp`](inquisitor_process_exe_in_temp.md) | oui | `InquisitorAnomalyReported` (info) | Processus dont l'exécutable vit dans un répertoire temporaire, label `dir`. |
 | [`inquisitor_process_exe_in_temp_allowed`](inquisitor_process_exe_in_temp_allowed.md) | non | aucune | Exécutions en répertoire temporaire exemptées par `temp_exec_allowed`, label `dir`. |
@@ -37,7 +38,7 @@ Tier : `fast`, unité `inquisitor@fast.service`, toutes les minutes. Section de 
 ## Faux positifs connus
 
 - **Une application installée hors gestionnaire de paquets** (typiquement `/data`, `/app`, un venv Python ou un binaire Go déployé à la main) est comptée dans `exe_unexpected_path` à chaque run. Ajoutez son préfixe à `allowed_exe_prefixes`.
-- **Une mise à jour de paquet pendant qu'un démon tourne** laisse l'ancien inode délié : le processus apparaît dans `exe_deleted` jusqu'à son redémarrage. C'est le faux positif le plus fréquent de ce collecteur ; aucune option ne le filtre.
+- **Une mise à jour de paquet pendant qu'un démon tourne** laisse l'ancien inode délié : le processus est compté dans `exe_replaced`, qui ne porte ni drapeau d'anomalie ni alerte, puisque dpkg a reposé un fichier au même chemin. C'est un redémarrage à planifier, pas un constat. Redémarrez le service concerné, la série redescend. `exe_deleted`, lui, ne compte que les processus dont le chemin a entièrement disparu.
 - **Un lanceur d'application qui utilise `memfd`** (certains runtimes et empaqueteurs auto-extractibles) alimente `memfd_exec` légitimement. Il n'y a pas d'option d'exclusion : le détail est dans le journal, à corréler avec le nom du processus.
 - **Ansible avec un `become` vers un compte non privilégié** alimente `exe_in_temp` en permanence : faute de pouvoir utiliser son `remote_tmp` par défaut, Ansible repousse sa charge utile de module vers `/var/tmp`. Le premier correctif est côté Ansible, en pointant `remote_tmp` hors de `temp_dirs`. En dernier recours seulement, ajoutez le motif à `temp_exec_allowed`, par exemple `/var/tmp/ansible-tmp-*/*` : rétrécir l'outil vaut mieux qu'élargir la détection, car chaque motif ajouté est aussi un endroit où un attaquant peut choisir d'atterrir.
 - **Un administrateur connecté en root et travaillant dans `/home` ou `/tmp`** alimente `root_cwd_suspicious`. Réduisez `temp_dirs` ou `home_prefixes` si cet usage est la norme sur l'hôte.

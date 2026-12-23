@@ -24,7 +24,7 @@ Inquisitor n'ouvre aucun port et ne fait tourner aucun démon réseau. Il est in
 | `network` | fast | Sockets en écoute, connexions établies, interfaces et mode promiscuous, ruleset nftables, route par défaut et MAC de la passerelle | ~19 |
 | `packages` | daily | Provenance dpkg, fichiers empaquetés modifiés, binaires sans paquet, inventaire, mises à jour de sécurité en attente, dépôts | ~19 |
 | `persistence` | slow | Unités systemd et timers, unités utilisateur et linger, cron et at, init shell, hooks de boot et udev, images de boot, conteneurs privilégiés | ~24 |
-| `process` | fast | Binaires supprimés ou exécutés depuis la mémoire, exécution hors des préfixes autorisés, faux threads noyau, cwd suspect d'un processus root, traçage inattendu | ~14 |
+| `process` | fast | Binaires supprimés, remplacés par une mise à jour ou exécutés depuis la mémoire, exécution hors des préfixes autorisés, faux threads noyau, cwd suspect d'un processus root, traçage inattendu | ~15 |
 
 La documentation détaillée est organisée comme l'agent : un répertoire par collecteur dans [docs/collectors/](docs/collectors/), et dans chaque répertoire une fiche par métrique, nommée du nom complet de la métrique. Chaque fiche dit ce que la métrique mesure, quelle alerte la couvre, quelles commandes lancer pour trouver la source du constat et quel faux positif régler. Le point d'entrée est [docs/README.md](docs/README.md).
 
