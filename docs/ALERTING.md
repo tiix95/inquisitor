@@ -88,6 +88,119 @@ Les huit règles `fail2ban` suivent la logique du reste du fichier, à trois exc
 
 `InquisitorFail2banQueryRefused` couvre le cas où le client est installé mais où l'agent ne peut pas lire le serveur. Sans elle, les métriques de jails cesseraient simplement d'être émises, ce qui ressemble en tout point à un hôte qui n'a jamais fait tourner fail2ban.
 
+## Trouver l'origine d'un constat
+
+Une alerte traverse une chaîne fixe : un collecteur écrit un fichier `.prom`, `node_exporter` le sert, Prometheus le scrape, la règle se déclenche. Le triage consiste à remonter cette chaîne à l'envers, maillon par maillon, jusqu'à l'endroit où le fait brut est lisible. Ne sautez pas d'étape : chacune élimine une cause.
+
+### 1. Dans Prometheus : quoi, où, depuis quand
+
+Commencez par savoir quelles instances sont concernées et depuis combien de temps l'alerte est en vol :
+
+```promql
+ALERTS{alertname="InquisitorUnexpectedListener"}
+ALERTS_FOR_STATE{alertname="InquisitorUnexpectedListener"}
+```
+
+La métrique déclenchante de chaque règle figure dans les tableaux de la section « Les règles ». Interrogez-la directement : les labels `instance`, `collector` et `tier` sont portés par toutes les métriques de l'agent, les labels propres à chaque métrique sont décrits dans [METRICS.md](METRICS.md).
+
+Une série absente et une série à zéro ne se diagnostiquent pas de la même façon. `absent()` fait la différence entre « l'hôte n'envoie plus rien » et « l'hôte envoie zéro anomalie » :
+
+```promql
+absent(inquisitor_collector_success{instance="host:9100", collector="network"})
+```
+
+Si c'est la règle elle-même qui semble fausse, revalidez le fichier avant d'aller plus loin :
+
+```bash
+promtool check rules /etc/prometheus/rules/inquisitor.rules.yml
+```
+
+### 2. Sur l'hôte : le fichier `.prom`
+
+L'agent écrit un fichier par collecteur dans le répertoire textfile, `/var/lib/prometheus/node-exporter` par défaut (option `textfile_dir` de la section `[main]`) : `inquisitor_<collecteur>.prom`, plus `inquisitor_meta.prom` pour les métriques du runner.
+
+La fraîcheur du fichier est le premier signal, avant même son contenu. Un `.prom` vieux de plusieurs heures sur un tier `fast` dit que l'agent ne tourne plus, pas que l'hôte va bien.
+
+```bash
+ls -l /var/lib/prometheus/node-exporter/
+grep inquisitor_network_listen_unexpected \
+    /var/lib/prometheus/node-exporter/inquisitor_network.prom
+```
+
+### 3. Le journal du tier : c'est là qu'est le détail
+
+Les métriques sont des compteurs agrégés. Elles ne portent jamais de label contenant un chemin, un port ou un nom de module : c'est un choix de cardinalité, assumé. Le détail — quels fichiers ont changé, quels ports écoutent, quels modules sont apparus — n'existe que dans le journal, en clair, limité à 20 entrées nommées par constat.
+
+**Une alerte se lit donc toujours en deux temps : la métrique donne le compte et l'hôte, le journal donne les noms.** Reste à savoir quel journal lire, ce que décide la répartition des collecteurs par tier :
+
+| Tier | Unité | Déclenchement | Collecteurs |
+|---|---|---|---|
+| fast | `inquisitor@fast.service` | `inquisitor-fast.timer`, toutes les minutes | kernel, network, process |
+| slow | `inquisitor@slow.service` | `inquisitor-slow.timer`, toutes les 5 minutes | accounts, fail2ban, logs, persistence |
+| daily | `inquisitor@daily.service` | `inquisitor-daily.timer`, `OnCalendar=daily`, `Persistent=true` | fim, packages |
+
+```bash
+systemctl list-timers 'inquisitor-*'
+systemctl status inquisitor@fast.service
+journalctl -u inquisitor@slow.service --since -1h
+```
+
+Les constats sont journalisés au niveau `warning` : ils sont donc toujours présents. Les lignes informationnelles, elles, demandent `--verbose`, que le wrapper `/usr/libexec/inquisitor/inquisitor-run` ne passe pas volontairement.
+
+Pour voir si le constat se reproduit maintenant, rejouez le collecteur à la main. `show` n'écrit aucun fichier `.prom` et ne touche pas à la baseline ; `list` rappelle les collecteurs disponibles et leur tier :
+
+```bash
+inquisitor list
+inquisitor --verbose show --collector network
+```
+
+Le code de retour est non nul si un collecteur a échoué.
+
+### 4. Comparer à la baseline
+
+Un constat de type « unexpected » est toujours la différence entre l'état courant et une baseline : un fichier JSON par collecteur dans `/var/lib/inquisitor/baseline/`, répertoire en mode 0700 (`StateDirectory` de l'unité). Lire ce fichier, c'est lire ce que l'hôte considère comme normal.
+
+```bash
+ls -l /var/lib/inquisitor/baseline/
+python3 -m json.tool /var/lib/inquisitor/baseline/network.json
+```
+
+La date de modification du fichier est la date de capture, donc l'origine de `inquisitor_baseline_age_seconds`. Tant qu'aucune baseline n'est capturée, les comparaisons restent muettes par conception — c'est tout le sens d'`InquisitorNoBaseline`.
+
+### 5. Confirmer avec l'outil d'origine
+
+Dernier maillon : refaire exactement la lecture qu'a faite l'agent, pour confirmer le constat sans lui faire confiance.
+
+| Constat ou alerte | Collecteur (tier) | Ce que l'agent a lu |
+|---|---|---|
+| Module noyau inattendu, `ld.so.preload`, dérive sysctl ou LSM | kernel (fast) | `/proc/modules`, `/etc/ld.so.preload`, `/proc/sys` pour les sysctl, `/sys/kernel/security/lsm`, `/sys/kernel/security/lockdown`, `/sys/kernel/security/apparmor/profiles`, `/sys/fs/selinux/enforce` |
+| Binaire supprimé ou `memfd:` en cours d'exécution | process (fast) | `/proc/<pid>/exe` ; un `ls -l /proc/<pid>/exe` montre le ` (deleted)` ou le `memfd:` qui a déclenché l'alerte |
+| Port en écoute inattendu, empreinte de ruleset modifiée | network (fast) | `ss -H -lntup` pour les sockets en écoute, `nft -j list ruleset` pour l'empreinte, `/proc/net/tcp`, `/proc/net/tcp6`, `/proc/net/udp`, `/proc/net/udp6` pour les connexions établies, `/proc/net/route`, `/proc/net/arp`, `/sys/class/net` |
+| Compte UID 0, mot de passe vide, clé SSH, règle sudo, échecs d'authentification | accounts (slow) | `/etc/passwd`, `/etc/group`, `/etc/shadow`, les `~/.ssh/authorized_keys`, les règles sudo, et `journalctl --since=-<fenetre> --no-pager -o cat` |
+| Audit désactivé, oops noyau, log tronqué | logs (slow) | `auditctl -s`, `auditctl -l`, `systemctl is-active auditd`, `journalctl -k --since=-<fenetre>`, `journalctl --disk-usage`, `journalctl --list-boots`, tailles et inodes des fichiers de `/var/log` |
+| Unité, tâche cron, hook de boot, conteneur privilégié | persistence (slow) | les unités systemd via `systemctl`, `systemctl list-timers --all`, cron, `/var/spool/cron/atjobs`, les fichiers d'init de shell, les hooks de boot, `/var/lib/systemd/linger`, et `podman` |
+| Jail absente, serveur muet, configuration modifiée | fail2ban (slow) | `fail2ban-client ping`, `fail2ban-client status`, `fail2ban-client status <jail>`, `fail2ban-client -d`, et la présence de la base de données |
+| Fichier critique modifié ou absent, nouveau setuid | fim (daily) | hachage SHA-256 des fichiers surveillés, inventaire setuid/setgid, `lsattr -d`, et `dpkg -S` pour rattacher un chemin à un paquet |
+| Fichier de paquet modifié, mises à jour en attente | packages (daily) | `dpkg -V`, `dpkg-query -W -f '${Package}\n'`, `apt-get -s -q upgrade` |
+
+Ce que signifie le constat, et les faux positifs déjà connus pour chaque collecteur, sont dans [COLLECTORS.md](COLLECTORS.md). Une fois l'origine identifiée et le constat jugé légitime, l'action est décrite dans « Calmer un faux positif », juste après.
+
+### Quand le problème vient de l'agent, pas de l'hôte
+
+Les alertes du groupe `inquisitor-health` ne disent rien de la sécurité de l'hôte : elles disent que la mesure est perdue. Les pistes, dans cet ordre :
+
+1. Un timer désactivé ou en échec (`systemctl list-timers 'inquisitor-*'`, puis `systemctl status` sur le service du tier).
+2. Un collecteur désactivé en configuration. L'agent supprime alors son `.prom`, donc la série disparaît au lieu de passer à zéro. La configuration lue est `/etc/inquisitor/inquisitor.conf`, puis les fragments `/etc/inquisitor/conf.d/*.conf` dans l'ordre alphabétique ; `inquisitor --config PATH` permet d'en tester un autre sans toucher à l'installation.
+3. Un répertoire textfile différent de celui que scrute `node_exporter` : comparez l'option `textfile_dir` avec le `--collector.textfile.directory` de `node_exporter`.
+4. Un run qui dépasse le `TimeoutStartSec=1800` de l'unité.
+5. Une dégradation de visibilité : un outil absent, ou présent mais qui refuse de répondre, se lit dans les métriques `*_tool_unavailable` et `*_query_refused`. La requête d'inventaire complète est dans « Requêtes PromQL utiles ».
+
+`InquisitorProcessVisibilityDegraded` est le cas particulier : l'agent tourne sans les capacités dont il a besoin. L'unité accorde `CAP_DAC_READ_SEARCH`, `CAP_SYS_PTRACE`, `CAP_NET_ADMIN`, `CAP_AUDIT_READ` et `CAP_SYSLOG`. Vérifiez ce que l'unité installée accorde réellement :
+
+```bash
+systemctl show inquisitor@fast.service -p CapabilityBoundingSet
+```
+
 ## Calmer un faux positif
 
 Dans la grande majorité des cas, **ajustez l'option du collecteur, pas le seuil de la règle**. Les règles sont écrites sur `> 0` parce que la question « est-ce normal ici ? » appartient à la configuration de l'hôte, pas au moteur d'alerting. Monter un seuil à 3 rend l'alerte muette pour les trois premiers événements, alors que déclarer l'exception rend l'alerte exacte.
