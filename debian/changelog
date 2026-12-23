@@ -1,3 +1,18 @@
+inquisitor (0.7.1) unstable; urgency=medium
+
+  * allowed_listen_ports accepts port ranges, written proto/low-high or
+    low-high: tcp/5900-5999 covers the VNC console of every virtual machine
+    on a hypervisor in one entry. A single port keeps being allowed and
+    expected, so it still raises listen_missing while nothing listens on
+    it, whereas a range only allows, nothing saying a host should listen on
+    every port it covers. An entry that is neither a port nor a range is
+    dropped with a warning naming it, instead of becoming an endpoint
+    nothing can ever match, and when no entry at all is usable the baseline
+    comparison takes over again, so a mistyped option no longer makes every
+    listening socket unexpected.
+
+ -- tiix <contact@tiix.wtf>  Wed, 23 Dec 2026 23:52:00 +0100
+
 inquisitor (0.7.0) unstable; urgency=medium
 
   * The network collector can be told which interface names the host makes
@@ -12,14 +27,6 @@ inquisitor (0.7.0) unstable; urgency=medium
     keeps the exempted count visible and interfaces_total still counts
     every interface. Empty by default, so nothing changes until a host
     declares its patterns.
-  * allowed_listen_ports accepts port ranges, written proto/low-high or
-    low-high: tcp/5900-5999 covers the VNC console of every virtual machine
-    on a hypervisor in one entry. A single port keeps being allowed and
-    expected, so it still raises listen_missing while nothing listens on
-    it, whereas a range only allows, nothing saying a host should listen on
-    every port it covers. An entry that is neither a port nor a range is
-    now dropped with a warning naming it, instead of becoming an endpoint
-    nothing can ever match.
   * matches_any moves to inquisitor.util, where the network and process
     collectors now share one glob matcher.
 
