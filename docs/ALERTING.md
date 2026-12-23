@@ -2,6 +2,8 @@
 
 Comment exploiter les règles Prometheus livrées avec Inquisitor.
 
+Une alerte qui sonne se lit dans la fiche de sa métrique déclenchante, sous `collectors/<collecteur>/<nom de la métrique>.md` : la fiche donne ce que la métrique mesure, ce que signifie un constat et les faux positifs connus. Ce document-ci donne l'installation des règles, l'ordre de triage et la méthode de recherche d'origine. Le point d'entrée de l'ensemble est [l'index de la documentation](README.md).
+
 ## Installation
 
 Le paquet installe le fichier de règles dans `/usr/share/inquisitor/alerts/inquisitor.rules.yml`. Copiez-le dans le répertoire de règles de votre Prometheus et rechargez :
@@ -27,14 +29,14 @@ Ordre de triage : vérifier le groupe `inquisitor-health` avant de lire quoi que
 
 ### Groupe `inquisitor-health`
 
-| Alerte | Sévérité | Condition | `for` |
-|---|---|---|---|
-| `InquisitorFastCollectorStale` | critical | Dernier run du tier `fast` > 300 s | — |
-| `InquisitorSlowCollectorStale` | warning | Dernier run du tier `slow` > 1800 s | — |
-| `InquisitorDailyCollectorStale` | warning | Dernier run du tier `daily` > 172800 s (2 jours) | — |
-| `InquisitorCollectorFailing` | warning | `inquisitor_collector_success == 0` | 15m |
-| `InquisitorNoBaseline` | warning | `inquisitor_baseline_present == 0` | 1h |
-| `InquisitorProcessVisibilityDegraded` | warning | Plus de la moitié des processus ont un lien `exe` illisible | 15m |
+| Alerte | Sévérité | Condition | `for` | Fiche |
+|---|---|---|---|---|
+| `InquisitorFastCollectorStale` | critical | Dernier run du tier `fast` > 300 s | — | [`collector_last_run_timestamp_seconds`](collectors/meta/inquisitor_collector_last_run_timestamp_seconds.md) |
+| `InquisitorSlowCollectorStale` | warning | Dernier run du tier `slow` > 1800 s | — | [`collector_last_run_timestamp_seconds`](collectors/meta/inquisitor_collector_last_run_timestamp_seconds.md) |
+| `InquisitorDailyCollectorStale` | warning | Dernier run du tier `daily` > 172800 s (2 jours) | — | [`collector_last_run_timestamp_seconds`](collectors/meta/inquisitor_collector_last_run_timestamp_seconds.md) |
+| `InquisitorCollectorFailing` | warning | `inquisitor_collector_success == 0` | 15m | [`collector_success`](collectors/meta/inquisitor_collector_success.md) |
+| `InquisitorNoBaseline` | warning | `inquisitor_baseline_present == 0` | 1h | [`baseline_present`](collectors/meta/inquisitor_baseline_present.md) |
+| `InquisitorProcessVisibilityDegraded` | warning | Plus de la moitié des processus ont un lien `exe` illisible | 15m | [`process_exe_unreadable`](collectors/process/inquisitor_process_exe_unreadable.md), [`process_processes_total`](collectors/process/inquisitor_process_processes_total.md) |
 
 Les trois règles de péremption n'ont pas de clause `for` : leur expression croît mécaniquement avec `time()`, donc elle ne peut pas osciller. Un `for` ne ferait que retarder l'alerte au-delà du seuil qu'elle annonce — un collecteur qui tourne chaque minute et dont le seuil est à 300 s a déjà manqué cinq exécutions.
 
@@ -42,39 +44,39 @@ Les trois règles de péremption n'ont pas de clause `for` : leur expression cro
 
 ### Groupe `inquisitor-findings`
 
-| Alerte | Sévérité | Métrique déclenchante | `for` |
-|---|---|---|---|
-| `InquisitorKernelModuleUnexpected` | critical | `inquisitor_kernel_modules_unexpected > 0` | — |
-| `InquisitorMemfdExecution` | critical | `inquisitor_process_memfd_exec > 0` | — |
-| `InquisitorDeletedBinaryRunning` | critical | `inquisitor_process_exe_deleted > 0` | 10m |
-| `InquisitorLoaderPreloadSet` | critical | `inquisitor_kernel_preload_entries > 0` | — |
-| `InquisitorNewSuidBinary` | critical | `inquisitor_fim_suid_unexpected > 0` | — |
-| `InquisitorRootAccountAdded` | critical | `inquisitor_accounts_uid0_extra > 0` | — |
-| `InquisitorEmptyPasswordAccount` | critical | `inquisitor_accounts_empty_password_accounts > 0` | — |
-| `InquisitorLogTruncated` | critical | Delta négatif de `inquisitor_logs_file_size_bytes` à `inquisitor_logs_file_inode` constant sur 15 min | — |
-| `InquisitorCriticalFileChanged` | warning | `inquisitor_fim_files_mismatch_total > 0` | — |
-| `InquisitorCriticalFileMissing` | warning | `inquisitor_fim_files_missing > 0` | — |
-| `InquisitorSshKeyAdded` | warning | `inquisitor_accounts_ssh_authorized_keys_unexpected > 0` | — |
-| `InquisitorSudoRulesChanged` | warning | `inquisitor_accounts_sudo_nopasswd_rules_changed` ou `inquisitor_accounts_sudoers_unexpected` | — |
-| `InquisitorUnexpectedListener` | warning | `inquisitor_network_listen_unexpected > 0` | 5m |
-| `InquisitorFirewallRulesetChanged` | warning | `inquisitor_network_firewall_ruleset_changed > 0` | — |
-| `InquisitorPersistenceChanged` | warning | `units_unexpected`, `cron_unexpected`, `shell_init_changed`, `boot_hooks_changed` ou `user_units_unexpected` de `persistence` | — |
-| `InquisitorPackagedFileModified` | warning | `inquisitor_packages_dpkg_modified_files > 0` | — |
-| `InquisitorPrivilegedContainer` | warning | `inquisitor_persistence_containers_privileged > 0` | — |
-| `InquisitorAuditDisabled` | warning | `inquisitor_logs_audit_disabled` ou `inquisitor_logs_audit_missing` | — |
-| `InquisitorLoggingServiceInactive` | warning | `inquisitor_logs_logging_services_inactive > 0` | 10m |
-| `InquisitorKernelOops` | warning | `inquisitor_logs_kernel_oops_recent > 0` | — |
-| `InquisitorSecurityHardeningDrift` | warning | `sysctl_unexpected`, `lsm_missing` ou `taint_dangerous` de `kernel` | 30m |
-| `InquisitorFail2banJailDisappeared` | warning | `inquisitor_fail2ban_jails_missing > 0` | — |
-| `InquisitorFail2banQueryRefused` | warning | `inquisitor_fail2ban_query_refused > 0` | 15m |
-| `InquisitorFail2banDown` | warning | `inquisitor_fail2ban_service_inactive > 0` ou `inquisitor_fail2ban_server_unresponsive > 0` | 10m |
-| `InquisitorFail2banJailDeaf` | warning | `increase(inquisitor_fail2ban_jail_failed_total[1d]) > 50` et `increase(inquisitor_fail2ban_jail_banned_total[1d]) == 0` | — |
-| `InquisitorFail2banJailWatchesNothing` | warning | `inquisitor_fail2ban_jail_file_list_missing > 0` | — |
-| `InquisitorFail2banConfigChanged` | warning | `inquisitor_fail2ban_config_changed > 0` | — |
-| `InquisitorFail2banDatabaseGone` | warning | `inquisitor_fail2ban_database_present == 0` | 15m |
-| `InquisitorBruteForce` | info | `inquisitor_accounts_auth_failures_recent > 100` | — |
-| `InquisitorFail2banBanSurge` | info | `increase(inquisitor_fail2ban_jail_banned_total[10m]) > 20` | — |
-| `InquisitorAnomalyReported` | info | `inquisitor_collector_anomalies > 0` | 30m |
+| Alerte | Sévérité | Métrique déclenchante | `for` | Fiche |
+|---|---|---|---|---|
+| `InquisitorKernelModuleUnexpected` | critical | `inquisitor_kernel_modules_unexpected > 0` | — | [`kernel_modules_unexpected`](collectors/kernel/inquisitor_kernel_modules_unexpected.md) |
+| `InquisitorMemfdExecution` | critical | `inquisitor_process_memfd_exec > 0` | — | [`process_memfd_exec`](collectors/process/inquisitor_process_memfd_exec.md) |
+| `InquisitorDeletedBinaryRunning` | critical | `inquisitor_process_exe_deleted > 0` | 10m | [`process_exe_deleted`](collectors/process/inquisitor_process_exe_deleted.md) |
+| `InquisitorLoaderPreloadSet` | critical | `inquisitor_kernel_preload_entries > 0` | — | [`kernel_preload_entries`](collectors/kernel/inquisitor_kernel_preload_entries.md) |
+| `InquisitorNewSuidBinary` | critical | `inquisitor_fim_suid_unexpected > 0` | — | [`fim_suid_unexpected`](collectors/fim/inquisitor_fim_suid_unexpected.md) |
+| `InquisitorRootAccountAdded` | critical | `inquisitor_accounts_uid0_extra > 0` | — | [`accounts_uid0_extra`](collectors/accounts/inquisitor_accounts_uid0_extra.md) |
+| `InquisitorEmptyPasswordAccount` | critical | `inquisitor_accounts_empty_password_accounts > 0` | — | [`accounts_empty_password_accounts`](collectors/accounts/inquisitor_accounts_empty_password_accounts.md) |
+| `InquisitorLogTruncated` | critical | Delta négatif de `inquisitor_logs_file_size_bytes` à `inquisitor_logs_file_inode` constant sur 15 min | — | [`logs_file_size_bytes`](collectors/logs/inquisitor_logs_file_size_bytes.md), [`logs_file_inode`](collectors/logs/inquisitor_logs_file_inode.md) |
+| `InquisitorCriticalFileChanged` | warning | `inquisitor_fim_files_mismatch_total > 0` | — | [`fim_files_mismatch_total`](collectors/fim/inquisitor_fim_files_mismatch_total.md) |
+| `InquisitorCriticalFileMissing` | warning | `inquisitor_fim_files_missing > 0` | — | [`fim_files_missing`](collectors/fim/inquisitor_fim_files_missing.md) |
+| `InquisitorSshKeyAdded` | warning | `inquisitor_accounts_ssh_authorized_keys_unexpected > 0` | — | [`accounts_ssh_authorized_keys_unexpected`](collectors/accounts/inquisitor_accounts_ssh_authorized_keys_unexpected.md) |
+| `InquisitorSudoRulesChanged` | warning | `inquisitor_accounts_sudo_nopasswd_rules_changed` ou `inquisitor_accounts_sudoers_unexpected` | — | [`accounts_sudo_nopasswd_rules_changed`](collectors/accounts/inquisitor_accounts_sudo_nopasswd_rules_changed.md), [`accounts_sudoers_unexpected`](collectors/accounts/inquisitor_accounts_sudoers_unexpected.md) |
+| `InquisitorUnexpectedListener` | warning | `inquisitor_network_listen_unexpected > 0` | 5m | [`network_listen_unexpected`](collectors/network/inquisitor_network_listen_unexpected.md) |
+| `InquisitorFirewallRulesetChanged` | warning | `inquisitor_network_firewall_ruleset_changed > 0` | — | [`network_firewall_ruleset_changed`](collectors/network/inquisitor_network_firewall_ruleset_changed.md) |
+| `InquisitorPersistenceChanged` | warning | `units_unexpected`, `cron_unexpected`, `shell_init_changed`, `boot_hooks_changed` ou `user_units_unexpected` de `persistence` | — | [`persistence_units_unexpected`](collectors/persistence/inquisitor_persistence_units_unexpected.md), [`persistence_cron_unexpected`](collectors/persistence/inquisitor_persistence_cron_unexpected.md), [`persistence_shell_init_changed`](collectors/persistence/inquisitor_persistence_shell_init_changed.md), [`persistence_boot_hooks_changed`](collectors/persistence/inquisitor_persistence_boot_hooks_changed.md), [`persistence_user_units_unexpected`](collectors/persistence/inquisitor_persistence_user_units_unexpected.md) |
+| `InquisitorPackagedFileModified` | warning | `inquisitor_packages_dpkg_modified_files > 0` | — | [`packages_dpkg_modified_files`](collectors/packages/inquisitor_packages_dpkg_modified_files.md) |
+| `InquisitorPrivilegedContainer` | warning | `inquisitor_persistence_containers_privileged > 0` | — | [`persistence_containers_privileged`](collectors/persistence/inquisitor_persistence_containers_privileged.md) |
+| `InquisitorAuditDisabled` | warning | `inquisitor_logs_audit_disabled` ou `inquisitor_logs_audit_missing` | — | [`logs_audit_disabled`](collectors/logs/inquisitor_logs_audit_disabled.md), [`logs_audit_missing`](collectors/logs/inquisitor_logs_audit_missing.md) |
+| `InquisitorLoggingServiceInactive` | warning | `inquisitor_logs_logging_services_inactive > 0` | 10m | [`logs_logging_services_inactive`](collectors/logs/inquisitor_logs_logging_services_inactive.md) |
+| `InquisitorKernelOops` | warning | `inquisitor_logs_kernel_oops_recent > 0` | — | [`logs_kernel_oops_recent`](collectors/logs/inquisitor_logs_kernel_oops_recent.md) |
+| `InquisitorSecurityHardeningDrift` | warning | `sysctl_unexpected`, `lsm_missing` ou `taint_dangerous` de `kernel` | 30m | [`kernel_sysctl_unexpected`](collectors/kernel/inquisitor_kernel_sysctl_unexpected.md), [`kernel_lsm_missing`](collectors/kernel/inquisitor_kernel_lsm_missing.md), [`kernel_taint_dangerous`](collectors/kernel/inquisitor_kernel_taint_dangerous.md) |
+| `InquisitorFail2banJailDisappeared` | warning | `inquisitor_fail2ban_jails_missing > 0` | — | [`fail2ban_jails_missing`](collectors/fail2ban/inquisitor_fail2ban_jails_missing.md) |
+| `InquisitorFail2banQueryRefused` | warning | `inquisitor_fail2ban_query_refused > 0` | 15m | [`fail2ban_query_refused`](collectors/fail2ban/inquisitor_fail2ban_query_refused.md) |
+| `InquisitorFail2banDown` | warning | `inquisitor_fail2ban_service_inactive > 0` ou `inquisitor_fail2ban_server_unresponsive > 0` | 10m | [`fail2ban_service_inactive`](collectors/fail2ban/inquisitor_fail2ban_service_inactive.md), [`fail2ban_server_unresponsive`](collectors/fail2ban/inquisitor_fail2ban_server_unresponsive.md) |
+| `InquisitorFail2banJailDeaf` | warning | `increase(inquisitor_fail2ban_jail_failed_total[1d]) > 50` et `increase(inquisitor_fail2ban_jail_banned_total[1d]) == 0` | — | [`fail2ban_jail_failed_total`](collectors/fail2ban/inquisitor_fail2ban_jail_failed_total.md), [`fail2ban_jail_banned_total`](collectors/fail2ban/inquisitor_fail2ban_jail_banned_total.md) |
+| `InquisitorFail2banJailWatchesNothing` | warning | `inquisitor_fail2ban_jail_file_list_missing > 0` | — | [`fail2ban_jail_file_list_missing`](collectors/fail2ban/inquisitor_fail2ban_jail_file_list_missing.md) |
+| `InquisitorFail2banConfigChanged` | warning | `inquisitor_fail2ban_config_changed > 0` | — | [`fail2ban_config_changed`](collectors/fail2ban/inquisitor_fail2ban_config_changed.md) |
+| `InquisitorFail2banDatabaseGone` | warning | `inquisitor_fail2ban_database_present == 0` | 15m | [`fail2ban_database_present`](collectors/fail2ban/inquisitor_fail2ban_database_present.md) |
+| `InquisitorBruteForce` | info | `inquisitor_accounts_auth_failures_recent > 100` | — | [`accounts_auth_failures_recent`](collectors/accounts/inquisitor_accounts_auth_failures_recent.md) |
+| `InquisitorFail2banBanSurge` | info | `increase(inquisitor_fail2ban_jail_banned_total[10m]) > 20` | — | [`fail2ban_jail_banned_total`](collectors/fail2ban/inquisitor_fail2ban_jail_banned_total.md) |
+| `InquisitorAnomalyReported` | info | `inquisitor_collector_anomalies > 0` | 30m | [`collector_anomalies`](collectors/meta/inquisitor_collector_anomalies.md) |
 
 Les `for` ne sont pas arbitraires. `InquisitorDeletedBinaryRunning` attend dix minutes parce qu'un processus tournant sur un binaire supprimé est attendu brièvement après une mise à jour de paquet ; au-delà, c'est un binaire qui s'est effacé lui-même. `InquisitorSecurityHardeningDrift` attend trente minutes pour ne pas déclencher pendant une application de configuration. `InquisitorFail2banDown` attend dix minutes pour absorber un redémarrage ordinaire du service, et `InquisitorFail2banDatabaseGone` quinze pour laisser une mise à jour de paquet recréer le fichier.
 
@@ -101,7 +103,7 @@ ALERTS{alertname="InquisitorUnexpectedListener"}
 ALERTS_FOR_STATE{alertname="InquisitorUnexpectedListener"}
 ```
 
-La métrique déclenchante de chaque règle figure dans les tableaux de la section « Les règles ». Interrogez-la directement : les labels `instance`, `collector` et `tier` sont portés par toutes les métriques de l'agent, les labels propres à chaque métrique sont décrits dans [METRICS.md](METRICS.md).
+La métrique déclenchante de chaque règle figure dans les tableaux de la section « Les règles », et la colonne « Fiche » de ces tableaux mène directement à sa fiche. Interrogez-la directement : les labels `instance`, `collector` et `tier` sont portés par toutes les métriques de l'agent, les labels propres à une métrique sont listés dans l'en-tête de sa fiche. Les conventions de nommage et les règles de cardinalité sont dans [l'index](README.md).
 
 Une série absente et une série à zéro ne se diagnostiquent pas de la même façon. `absent()` fait la différence entre « l'hôte n'envoie plus rien » et « l'hôte envoie zéro anomalie » :
 
@@ -183,7 +185,7 @@ Dernier maillon : refaire exactement la lecture qu'a faite l'agent, pour confirm
 | Fichier critique modifié ou absent, nouveau setuid | fim (daily) | hachage SHA-256 des fichiers surveillés, inventaire setuid/setgid, `lsattr -d`, et `dpkg -S` pour rattacher un chemin à un paquet |
 | Fichier de paquet modifié, mises à jour en attente | packages (daily) | `dpkg -V`, `dpkg-query -W -f '${Package}\n'`, `apt-get -s -q upgrade` |
 
-Ce que signifie le constat, et les faux positifs déjà connus pour chaque collecteur, sont dans [COLLECTORS.md](COLLECTORS.md). Une fois l'origine identifiée et le constat jugé légitime, l'action est décrite dans « Calmer un faux positif », juste après.
+Ce que signifie le constat et les faux positifs déjà connus sont dans la fiche de la métrique déclenchante, sous `collectors/<collecteur>/`. Les options, les outils lus et les limites du collecteur sont dans son `README.md`, dans le même répertoire. Une fois l'origine identifiée et le constat jugé légitime, l'action est décrite dans « Calmer un faux positif », juste après.
 
 ### Quand le problème vient de l'agent, pas de l'hôte
 
@@ -205,19 +207,9 @@ systemctl show inquisitor@fast.service -p CapabilityBoundingSet
 
 Dans la grande majorité des cas, **ajustez l'option du collecteur, pas le seuil de la règle**. Les règles sont écrites sur `> 0` parce que la question « est-ce normal ici ? » appartient à la configuration de l'hôte, pas au moteur d'alerting. Monter un seuil à 3 rend l'alerte muette pour les trois premiers événements, alors que déclarer l'exception rend l'alerte exacte.
 
-| Alerte qui crie à tort | Ce qu'il faut régler |
-|---|---|
-| `InquisitorUnexpectedListener` | `allowed_listen_ports` dans `[network]`, ou recapturer la baseline. |
-| `InquisitorSecurityHardeningDrift` | `sysctl_expected` dans `[kernel]` : retirer la ligne qui ne s'applique pas (`net.ipv4.ip_forward=0` sur un routeur, par exemple). `expected_lsm` sur un hôte sans AppArmor. |
-| `InquisitorPackagedFileModified` | `include_conffiles` et `include_missing` dans `[packages]` ; voir aussi la limite sur `path-exclude` dans le README. |
-| `InquisitorCriticalFileChanged` | Relire le changement puis l'accepter avec `inquisitor baseline --collector fim`. Les chemins sont dans le journal du tier `daily`. |
-| `InquisitorPersistenceChanged` | `allow_transient_units` dans `[persistence]` pour un hôte où les unités transitoires sont normales ; sinon recapturer la baseline après revue. |
-| `InquisitorNewSuidBinary` | Recapturer la baseline après revue, ou restreindre `suid_search_paths` dans `[fim]`. |
-| Trop d'`orphan_files` (via `InquisitorAnomalyReported`) | `check_orphans = false` dans `[fim]` sur un hôte LDAP/SSSD. |
-| `exe_unexpected_path` (via `InquisitorAnomalyReported`) | Ajouter le préfixe d'installation dans `allowed_exe_prefixes` de `[process]`. |
-| `InquisitorFail2banConfigChanged` | Ajouter une jail est de l'administration ordinaire : revoir le changement puis `inquisitor baseline --collector fail2ban`. |
-| `InquisitorFail2banDown` sur un hôte sans fail2ban | L'alerte suppose `fail2ban_expected = true` dans `[fail2ban]` ; repassez l'option à `false` là où fail2ban ne fait pas partie de la défense. |
-| `InquisitorBruteForce` et `InquisitorFail2banJailDeaf` | Les deux seuls cas où le seuil est la bonne poignée : 100 échecs par fenêtre est du bruit de fond sur un hôte exposé, et le couple « 50 échecs sur un jour » de `JailDeaf` dépend entièrement du trafic de l'hôte. Ajustez-les, ou alignez `auth_window`. |
+L'option à régler dépend de la métrique, pas de l'alerte. Reprenez la colonne « Fiche » du tableau de la règle : chaque fiche porte une section « Faux positif » qui nomme l'option, la valeur à y mettre et le cas où recapturer la baseline est la bonne réponse. Le `README.md` du collecteur, dans le même répertoire, liste toutes ses options et leurs valeurs par défaut.
+
+`InquisitorBruteForce` et `InquisitorFail2banJailDeaf` sont les deux seuls cas où le seuil de la règle est la bonne poignée : 100 échecs par fenêtre est du bruit de fond sur un hôte exposé, et le couple « 50 échecs sur un jour » de `JailDeaf` dépend entièrement du trafic de l'hôte. Ajustez-les, ou alignez `auth_window`.
 
 Accepter un changement légitime revient toujours à la même action : revoir le constat, puis relancer `inquisitor baseline` (éventuellement avec `--collector <nom>`). Tant que ce n'est pas fait, l'écart reste signalé, ce qui est l'intérêt du dispositif.
 
@@ -289,7 +281,7 @@ max by (instance, collector) (inquisitor_collector_duration_seconds)
 
 ## Le filet de sécurité
 
-`InquisitorAnomalyReported`, sur `inquisitor_collector_anomalies > 0`, est volontairement maintenue en sévérité `info`. Son rôle n'est pas d'alerter mais de garantir qu'aucun constat n'est silencieux : toute métrique marquée anomalie dans [METRICS.md](METRICS.md) est sommée dans cette série, y compris celle d'un collecteur ajouté plus tard pour lequel personne n'a encore écrit de règle dédiée.
+`InquisitorAnomalyReported`, sur `inquisitor_collector_anomalies > 0`, est volontairement maintenue en sévérité `info`. Son rôle n'est pas d'alerter mais de garantir qu'aucun constat n'est silencieux : toute métrique portant le drapeau d'anomalie, drapeau expliqué dans [l'index](README.md), est sommée dans cette série, y compris celle d'un collecteur ajouté plus tard pour lequel personne n'a encore écrit de règle dédiée.
 
 Deux conséquences pratiques :
 
@@ -304,4 +296,4 @@ journalctl -u inquisitor@slow.service --since -1h
 
 Les constats sont journalisés au niveau `warning` et atteignent donc toujours le journal ; les lignes informationnelles demandent `inquisitor --verbose run`.
 
-Pour savoir ce qu'un constat signifie, c'est-à-dire ce que le collecteur a lu et pourquoi il le juge anormal, voir [COLLECTORS.md](COLLECTORS.md).
+Pour savoir ce qu'un constat signifie, c'est-à-dire ce que le collecteur a lu et pourquoi il le juge anormal, ouvrez le `README.md` du collecteur nommé par le label `collector`, sous `collectors/<collecteur>/README.md`, puis la fiche de la métrique en cause dans le même répertoire.

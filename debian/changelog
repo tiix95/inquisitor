@@ -1,3 +1,19 @@
+inquisitor (0.5.0) unstable; urgency=medium
+
+  * Documentation is now laid out like the agent: one directory per
+    collector under docs/collectors/, and inside it one file per metric,
+    named after the metric itself. Each metric file states what the series
+    measures, which rule covers it and why its delay is what it is, the
+    commands that lead from the series to the fact behind it, and the
+    option or baseline recapture that settles a false positive. An index
+    lives in docs/README.md, the per-collector README carries the options
+    and the known false positives, and docs/ALERTING.md stays the
+    operator guide: rule installation, triage order and dashboard
+    queries, with a link from every rule to the file of its triggering
+    metric. The whole docs/ tree ships in the package.
+
+ -- tiix <contact@tiix.wtf>  Wed, 23 Dec 2026 21:45:00 +0100
+
 inquisitor (0.4.1) unstable; urgency=medium
 
   * Documentation: docs/ALERTING.md gains a triage section walking the
