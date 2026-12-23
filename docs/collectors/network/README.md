@@ -18,8 +18,9 @@ Section de configuration : `[network]`.
 
 | Option | Défaut | Effet |
 |---|---|---|
-| `allowed_listen_ports` | (vide) | Liste des endpoints attendus, en `proto/port` (`tcp/22`) ou en port nu pour n'importe quel protocole. Renseignée, elle prime sur la baseline pour `listen_unexpected` et `listen_missing` ; vide, c'est la baseline capturée qui sert de référence. |
+| `allowed_listen_ports` | (vide) | Liste des endpoints attendus. Quatre formes : `port`, `proto/port` (`tcp/22`), `low-high` et `proto/low-high` (`tcp/5900-5999`). Sans protocole, l'entrée couvre tous les protocoles ; les bornes vont de 1 à 65535, la basse ne dépassant pas la haute. Un port unique est autorisé et attendu, donc il alimente `listen_missing` tant que rien n'écoute dessus ; une plage se contente d'autoriser et n'alimente jamais `listen_missing`. Une entrée qui n'est ni un port ni une plage est écartée et nommée dans un `warning` du journal. L'option prime sur la baseline pour `listen_unexpected` et `listen_missing` dès qu'une de ses entrées est exploitable ; vide, ou entièrement fautive, c'est la baseline capturée qui sert de référence. |
 | `command_timeout` | `5` | Secondes accordées à `ss` et à `nft`. Ce collecteur tourne chaque minute avec un budget sous la seconde : il n'hérite pas du délai généreux par défaut. |
+| `dynamic_interfaces` | (vide) | Motifs glob (`fnmatch`) des noms d'interfaces que l'hôte crée et détruit de lui-même : `vnet*` pour les taps libvirt, `vif*` sous Xen, `veth*` pour des conteneurs. Un nom correspondant sort de la comparaison à la baseline, et son mode promiscuous est compté dans `promiscuous_dynamic` au lieu de `promiscuous_interfaces`. Gardez chaque motif aussi étroit que l'hôte le permet : un nom exempté est aussi un nom qu'un attaquant peut choisir. |
 
 ## Métriques
 
@@ -33,7 +34,9 @@ Section de configuration : `[network]`.
 | [`inquisitor_network_established_total`](inquisitor_network_established_total.md) | non | aucune | Connexions TCP établies. |
 | [`inquisitor_network_established_public`](inquisitor_network_established_public.md) | non | aucune | Connexions TCP établies vers un pair public. |
 | [`inquisitor_network_interfaces_total`](inquisitor_network_interfaces_total.md) | non | aucune | Interfaces réseau présentes. |
+| [`inquisitor_network_interfaces_dynamic`](inquisitor_network_interfaces_dynamic.md) | non | aucune | Interfaces dont le nom correspond à `dynamic_interfaces`. |
 | [`inquisitor_network_promiscuous_interfaces`](inquisitor_network_promiscuous_interfaces.md) | **oui** | `InquisitorAnomalyReported` | Interfaces en mode promiscuous. |
+| [`inquisitor_network_promiscuous_dynamic`](inquisitor_network_promiscuous_dynamic.md) | non | aucune | Interfaces en mode promiscuous dont le nom correspond à `dynamic_interfaces`. |
 | [`inquisitor_network_interfaces_unexpected`](inquisitor_network_interfaces_unexpected.md) | **oui** | `InquisitorAnomalyReported` | Interfaces absentes de la baseline. |
 | [`inquisitor_network_interfaces_missing`](inquisitor_network_interfaces_missing.md) | non | aucune | Interfaces de la baseline qui ont disparu. |
 | [`inquisitor_network_firewall_rules`](inquisitor_network_firewall_rules.md) | non | aucune | Règles du ruleset nftables. |
@@ -51,10 +54,25 @@ Section de configuration : `[network]`.
   clients NFS ou RPC) apparaît dans `listen_unexpected` à chaque changement.
   Listez les ports réellement attendus dans `allowed_listen_ports` : la
   comparaison à la baseline est alors remplacée par une règle explicite.
+- **Un port par instance de service** fait monter `listen_unexpected` en
+  permanence, puisque les ports occupés changent à chaque démarrage. Les
+  consoles VNC d'un hyperviseur en sont le cas type : une machine virtuelle,
+  un port de la plage `5900-5999`. Une entrée de plage les couvre toutes,
+  `allowed_listen_ports = tcp/22, tcp/5900-5999`, et comme une plage autorise
+  sans exiger, elle ne fait pas monter `listen_missing` quand les machines sont
+  éteintes.
 - **Une interface de conteneur ou de VM** (`veth*`, `docker0`, `cni*`, `tap*`)
   apparaît et disparaît au gré des démarrages, et `interfaces_unexpected` suit
-  ce mouvement. Aucune option ne filtre : recapturez la baseline une fois
-  l'hôte dans son état de service nominal.
+  ce mouvement. Recapturez la baseline une fois l'hôte dans son état de service
+  nominal.
+- **Un hyperviseur** est le cas que l'inventaire des interfaces ne sait pas
+  tenir seul : libvirt crée et détruit des taps `vnet<N>` au nom tiré au
+  hasard, et chacune porte le bit `IFF_PROMISC` du fait du pont. Sans option,
+  `promiscuous_interfaces` reste non nul en permanence et la baseline compte
+  ces noms sans fin dans `interfaces_unexpected` et `interfaces_missing`.
+  Posez `dynamic_interfaces = vnet*`, puis recapturez la baseline pour en
+  retirer les noms déjà enregistrés. Le décompte reste visible dans
+  `interfaces_dynamic` et `promiscuous_dynamic`.
 - **Toute modification légitime du pare-feu** met `firewall_ruleset_changed` à
   1 jusqu'à la recapture de la baseline. C'est voulu : un changement hostile ne
   doit pas redevenir la normale au scrape suivant.

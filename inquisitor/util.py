@@ -8,6 +8,7 @@ unreadable file never takes a whole collector down.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from hashlib import sha256
 from io import SEEK_END, SEEK_SET
 from os import stat
@@ -206,6 +207,18 @@ def iter_pids() -> Iterator[int]:
 def proc_file(pid: int, *parts: str) -> Path:
     """Build a path inside a process directory in /proc."""
     return PROC.joinpath(str(pid), *parts)
+
+
+def matches_any(value: str, patterns: Sequence[str]) -> bool:
+    """Tell whether a value matches one of the shell style patterns.
+
+    Matching is fnmatch, so `*` also crosses a path separator: the pattern
+    /var/tmp/ansible-tmp-*/* matches any depth under the directory, not just
+    its immediate children. Patterns are therefore wider than they look,
+    which is a reason to keep each one as narrow as the host allows: an
+    exemption is also a name an attacker can choose for himself.
+    """
+    return any(pattern and fnmatch(value, pattern) for pattern in patterns)
 
 
 def expand_paths(patterns: Sequence[str]) -> list[Path]:
