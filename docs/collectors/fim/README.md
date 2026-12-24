@@ -15,6 +15,7 @@ Tier : `daily`. Section de configuration : `[fim]`.
 | `watch_paths` | `/etc/passwd,/etc/group,/etc/shadow,/etc/gshadow,/etc/sudoers,/etc/sudoers.d/*,/etc/ssh/sshd_config,/etc/ssh/sshd_config.d/*,/etc/pam.d/*,/etc/nsswitch.conf,/etc/hosts,/etc/hosts.allow,/etc/hosts.deny,/etc/resolv.conf,/etc/fstab,/etc/login.defs,/etc/ld.so.preload,/etc/ld.so.conf,/etc/securetty,/etc/machine-id` | Chemins littéraux et globs hachés à chaque run. Un chemin littéral est conservé même absent, pour que sa disparition reste observable. Seules les entrées littérales reçoivent un label `path`. |
 | `expected_modes` | `/etc/shadow=0640,/etc/gshadow=0640,/etc/sudoers=0440,/etc/passwd=0644,/etc/group=0644,/etc/ssh/sshd_config=0600,/etc/ld.so.preload=0644` | Entrées `chemin=octal`. Un fichier dont les bits débordent des bits attendus est compté dans `file_mode_unexpected`. |
 | `suid_search_paths` | `/usr,/bin,/sbin,/lib,/opt,/srv,/home,/var` | Racines parcourues à la recherche des fichiers setuid et setgid. |
+| `suid_chroot_paths` | vide | Racines de chroot dont les fichiers setuid et setgid sont des copies de binaires de l'hôte. Le préfixe du chroot est retiré et le chemin restant cherché sur l'hôte : la copie n'est exemptée que si l'original existe, est un fichier régulier et porte déjà les mêmes bits spéciaux. Un fichier setuid qui n'existe nulle part ailleurs reste signalé. Les exemptés sont comptés dans `suid_chroot_exempt` et restent hors de l'inventaire de la baseline. |
 | `world_writable_paths` | `/etc,/usr/bin,/usr/sbin,/usr/local/bin,/usr/local/sbin,/usr/lib,/lib` | Racines parcourues à la recherche des entrées inscriptibles par tous. Le sticky bit exclut une entrée. |
 | `temp_dirs` | `/tmp,/dev/shm,/var/tmp` | Répertoires temporaires où tout exécutable est suspect. |
 | `exclude_paths` | `/proc,/sys,/dev,/run` | Répertoires dans lesquels le parcours ne descend jamais, comparés comme chemins exacts, de sorte qu'une racine comme `/dev/shm` reste atteignable alors que `/dev` est ignoré. |
@@ -37,6 +38,7 @@ Tier : `daily`. Section de configuration : `[fim]`.
 | [`inquisitor_fim_sgid_total`](inquisitor_fim_sgid_total.md) | non | aucune | Fichiers setgid trouvés dans les racines parcourues. |
 | [`inquisitor_fim_suid_unexpected`](inquisitor_fim_suid_unexpected.md) | oui | `InquisitorNewSuidBinary` (critical) | Fichiers setuid ou setgid absents de la baseline. |
 | [`inquisitor_fim_suid_missing`](inquisitor_fim_suid_missing.md) | non | aucune | Fichiers setuid ou setgid de la baseline qui ne sont plus présents. |
+| [`inquisitor_fim_suid_chroot_exempt`](inquisitor_fim_suid_chroot_exempt.md) | non | aucune | Fichiers setuid ou setgid exemptés parce qu'ils copient un binaire de l'hôte dans un chroot déclaré. |
 | [`inquisitor_fim_world_writable`](inquisitor_fim_world_writable.md) | oui | `InquisitorAnomalyReported` (info) | Entrées inscriptibles par tous sans sticky bit. |
 | [`inquisitor_fim_orphan_files`](inquisitor_fim_orphan_files.md) | oui | `InquisitorAnomalyReported` (info) | Fichiers appartenant à un utilisateur ou un groupe qui n'existe plus. |
 | [`inquisitor_fim_executable_in_tmp`](inquisitor_fim_executable_in_tmp.md) | oui | `InquisitorAnomalyReported` (info) | Fichiers exécutables trouvés dans les répertoires temporaires. |
@@ -55,6 +57,7 @@ Au-delà de 4 Mio, un fichier est suivi par taille et mtime plutôt que par hach
 - **Hôte LDAP ou SSSD.** La détection d'orphelins ne connaît que `/etc/passwd` et `/etc/group` : chaque fichier appartenant à un compte annuaire paraît orphelin. Mettez `check_orphans = false`, le compteur reste alors à 0 plutôt que de signaler un faux positif permanent.
 - **`/etc/resolv.conf`, `/etc/hosts` et `/etc/machine-id`** changent légitimement (DHCP, `systemd-resolved`, clonage d'image). Retirez de `watch_paths` ce qui bouge par conception sur l'hôte, plutôt que de recapturer la baseline chaque semaine.
 - **Un paquet qui installe un nouveau binaire setuid** fait monter `suid_unexpected` jusqu'à la recapture de la baseline.
+- **Un chroot de service**, `/srv/dnsmasq` par exemple, embarque ses propres copies de `dbus-daemon-launch-helper`, `ssh-keysign` ou `polkit-agent-helper-1`, et chaque reconstruction de l'image fait monter `suid_unexpected`. Déclarez la racine dans `suid_chroot_paths` : les copies dont l'original existe sur l'hôte avec les mêmes bits spéciaux passent dans `suid_chroot_exempt`, tandis qu'un binaire setuid propre au chroot reste signalé.
 - **`/home` dans `suid_search_paths`** rend le parcours dépendant de la taille des répertoires personnels : sur un serveur de fichiers, `walk_truncated` peut passer à 1, auquel cas la couverture est partielle et les compteurs sont des minorants. Réduisez les racines ou augmentez `max_walk_entries`.
 
 ## Voir aussi
