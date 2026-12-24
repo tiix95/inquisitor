@@ -1,3 +1,25 @@
+inquisitor (0.9.0) unstable; urgency=medium
+
+  * sysctl_expected accepts comparison operators, written key>=value and
+    key<=value next to the existing key=value. A host hardened beyond the
+    default policy used to report a permanent anomaly: a ptrace_scope of 2
+    and a kptr_restrict of 2 are stricter than the expected 1, yet the
+    comparison was an equality and counted them as drift. A value that exceeds its entry in the direction the operator
+    declares is now counted in the new sysctl_stricter gauge, logged at
+    info level, and kept out of sysctl_unexpected.
+  * The direction is declared per key rather than deduced from the number,
+    because strictness is not monotonic: on net.ipv4.conf.all.rp_filter 1
+    is the strict filter and 2 the loose one, on fs.suid_dumpable 0 forbids
+    every dump while 1 is the lax value, and on net.ipv4.ip_forward 0 is
+    the hard value. Only the three keys with a genuinely stricter value
+    above the expectation ship with >=: kernel.yama.ptrace_scope,
+    kernel.kptr_restrict and kernel.unprivileged_bpf_disabled. The boolean
+    knobs keep =, which says exactly what it means. An entry whose value or
+    whose current reading is not an integer cannot be compared with an
+    operator and counts as unexpected, never as stricter.
+
+ -- tiix <contact@tiix.wtf>  Thu, 25 Dec 2026 00:55:00 +0100
+
 inquisitor (0.8.0) unstable; urgency=medium
 
   * The fim collector can be told which chroots hold copies of host
