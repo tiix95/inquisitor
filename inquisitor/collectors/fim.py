@@ -24,6 +24,13 @@ Options, in the `[fim]` section of the configuration:
 - `expected_modes`: `path=octal` entries. A file whose permission bits are
   wider than the expected ones is counted in `file_mode_unexpected`.
 - `suid_search_paths`: roots walked looking for setuid and setgid files.
+- `suid_chroot_paths`: chroot roots, empty by default, whose setuid and setgid
+  files are copies of host binaries. The chroot prefix is stripped and the
+  remaining path looked up on the host: the copy is only exempted when the
+  original exists, is a regular file and carries the same special bits. A
+  setuid file that exists nowhere else stays reported, so an attacker gains
+  nothing by dropping one inside a declared chroot. Exempted files are counted
+  in `suid_chroot_exempt` and kept out of the baseline inventory.
 - `world_writable_paths`: roots walked looking for world-writable entries.
   The sticky bit excludes an entry, so a shared directory is not reported.
 - `temp_dirs`: temporary directories where any executable is suspicious.
@@ -75,6 +82,9 @@ _EXECUTABLE_BITS = 0o111
 #: All permission and special bits, the part of st_mode compared to a mode.
 _MODE_BITS = 0o7777
 
+#: The two bits that make a binary run with another identity.
+_SPECIAL_BITS = S_ISUID | S_ISGID
+
 #: Paths passed to lsattr per invocation, to stay well under ARG_MAX.
 _LSATTR_BATCH = 100
 
@@ -93,6 +103,7 @@ _HELP_MODE = "Number of watched files whose permissions are wider than expected"
 _HELP_SUID_TOTAL = "Number of setuid files found in the searched roots"
 _HELP_SGID_TOTAL = "Number of setgid files found in the searched roots"
 _HELP_SUID_UNEXPECTED = "Number of setuid or setgid files absent from the baseline"
+_HELP_SUID_CHROOT = "Number of setuid or setgid files exempted as copies inside a declared chroot"
 _HELP_SUID_MISSING = "Number of baseline setuid or setgid files no longer present"
 _HELP_WORLD_WRITABLE = "Number of world-writable entries without the sticky bit"
 _HELP_ORPHAN = "Number of files owned by a user or a group that no longer exists"
@@ -118,6 +129,32 @@ def _under(path: str, prefixes: Sequence[str]) -> bool:
     return any(path.startswith(prefix) for prefix in prefixes)
 
 
+def _longest_prefix(path: str, prefixes: Sequence[str]) -> str | None:
+    """Return the longest prefix the path sits below, None when there is none.
+
+    The longest one wins so that nested chroot roots behave: a file below
+    /srv/dnsmasq is stripped of /srv/dnsmasq/, not of a shorter /srv/.
+    """
+    matches = [prefix for prefix in prefixes if path.startswith(prefix)]
+    return max(matches, key=len) if matches else None
+
+
+def _copied_from_host(path: str, prefix: str, special: int) -> bool:
+    """Tell whether a chroot path mirrors a host file carrying the same bits.
+
+    The chroot prefix is stripped and the remaining path looked up on the
+    host. The copy is accepted only when the original exists, is a regular
+    file and already carries the same setuid or setgid bits, so a setuid
+    binary that exists nowhere else than inside the chroot stays reported.
+    """
+    original = path[len(prefix) - 1 :]
+    try:
+        info = Path(original).lstat()
+    except OSError:
+        return False
+    return S_ISREG(info.st_mode) and info.st_mode & special == special
+
+
 def _role_prefixes(paths: Iterable[str]) -> tuple[str, ...]:
     """Return the match prefixes of a role, symlinked roots resolved.
 
@@ -125,6 +162,15 @@ def _role_prefixes(paths: Iterable[str]) -> tuple[str, ...]:
     a walk started on /usr reports paths under /usr/bin only.
     """
     return tuple(sorted({_as_prefix(realpath(path)) for path in paths if path}))
+
+
+def _chroot_prefixes(paths: Iterable[str]) -> tuple[str, ...]:
+    """Return the chroot match prefixes, the root directory refused.
+
+    A chroot declared as / would strip nothing, making every setuid file on
+    the host its own original and disabling the check altogether.
+    """
+    return tuple(prefix for prefix in _role_prefixes(paths) if prefix != "/")
 
 
 def _normalize_roots(paths: Iterable[str]) -> tuple[Path, ...]:
@@ -234,6 +280,7 @@ class _WalkPlan:
     suid: tuple[str, ...]
     writable: tuple[str, ...]
     temporary: tuple[str, ...]
+    chroots: tuple[str, ...]
     excluded: frozenset[str]
     max_entries: int
     max_orphans: int
@@ -245,6 +292,7 @@ class _WalkReport:
 
     suid: set[str] = field(default_factory=set)
     sgid: set[str] = field(default_factory=set)
+    chroot_exempt: int = 0
     world_writable: int = 0
     orphans: int = 0
     executables_in_temp: int = 0
@@ -334,13 +382,24 @@ class _FilesystemScan:
         if is_directory or not S_ISREG(mode):
             return
         if _under(path, self.plan.suid):
-            if mode & S_ISUID:
-                self.report.suid.add(path)
-            if mode & S_ISGID:
-                self.report.sgid.add(path)
+            self._check_special_bits(path, mode)
         if _under(path, self.plan.temporary) and mode & _EXECUTABLE_BITS:
             self.report.executables_in_temp += 1
             self._warn("fim: executable in temporary directory: %s", path)
+
+    def _check_special_bits(self, path: str, mode: int) -> None:
+        """Inventory a setuid or setgid file, unless it is a known chroot copy."""
+        special = mode & _SPECIAL_BITS
+        if not special:
+            return
+        prefix = _longest_prefix(path, self.plan.chroots)
+        if prefix is not None and _copied_from_host(path, prefix, special):
+            self.report.chroot_exempt += 1
+            return
+        if mode & S_ISUID:
+            self.report.suid.add(path)
+        if mode & S_ISGID:
+            self.report.sgid.add(path)
 
     def _warn(self, message: str, *args: object) -> None:
         """Log an offending path, capped so one bad host cannot flood the log."""
@@ -373,6 +432,7 @@ class FimCollector(Collector):
             "/etc/ssh/sshd_config=0600,/etc/ld.so.preload=0644"
         ),
         "suid_search_paths": "/usr,/bin,/sbin,/lib,/opt,/srv,/home,/var",
+        "suid_chroot_paths": "",
         "world_writable_paths": (
             "/etc,/usr/bin,/usr/sbin,/usr/local/bin,/usr/local/sbin,/usr/lib,/lib"
         ),
@@ -477,6 +537,7 @@ class FimCollector(Collector):
             suid=_role_prefixes(suid_paths),
             writable=_role_prefixes(writable_paths),
             temporary=_role_prefixes(temp_paths),
+            chroots=_chroot_prefixes(context.option_list("suid_chroot_paths")),
             excluded=frozenset(realpath(path) for path in context.option_list("exclude_paths")),
             max_entries=context.option_int("max_walk_entries", _DEFAULT_WALK_LIMIT),
             max_orphans=context.option_int("max_orphan_files", _DEFAULT_ORPHAN_LIMIT),
@@ -500,6 +561,7 @@ class FimCollector(Collector):
                   help_text=_HELP_SUID_UNEXPECTED, anomaly=True),
             gauge("suid_missing", len(diff.removed) if diff.known else 0,
                   help_text=_HELP_SUID_MISSING),
+            gauge("suid_chroot_exempt", report.chroot_exempt, help_text=_HELP_SUID_CHROOT),
             gauge("world_writable", report.world_writable, help_text=_HELP_WORLD_WRITABLE,
                   anomaly=True),
             gauge("orphan_files", report.orphans, help_text=_HELP_ORPHAN, anomaly=True),

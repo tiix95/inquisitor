@@ -28,7 +28,7 @@ ls docs/collectors/*/inquisitor_accounts_uid0_extra.md
 | [`fail2ban`](collectors/fail2ban/README.md) | `slow` | 17 | Santé de la contre-mesure anti-force-brute : service, serveur, jails, configuration effective, base de bannissements |
 | [`logs`](collectors/logs/README.md) | `slow` | 23 | Intégrité de la machinerie qui enregistre les preuves, jamais les preuves elles-mêmes |
 | [`persistence`](collectors/persistence/README.md) | `slow` | 24 | Tous les endroits depuis lesquels du code peut redémarrer |
-| [`fim`](collectors/fim/README.md) | `daily` | 17 | Empreintes des fichiers de configuration critiques et permissions dangereuses du système de fichiers |
+| [`fim`](collectors/fim/README.md) | `daily` | 18 | Empreintes des fichiers de configuration critiques et permissions dangereuses du système de fichiers |
 | [`packages`](collectors/packages/README.md) | `daily` | 19 | Provenance : ce que dpkg sait, ce qu'il ignore, et ce qui est en attente |
 | [`meta`](collectors/meta/README.md) | — | 11 | Santé de l'agent lui-même, écrite par le runner : si la mesure est perdue, les constats ne veulent rien dire |
 

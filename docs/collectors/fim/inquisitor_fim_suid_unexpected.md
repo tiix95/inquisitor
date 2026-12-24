@@ -29,4 +29,6 @@ La ligne de journal nomme les chemins apparus, au plus 20 par constat. La baseli
 
 ## Faux positif
 
+Un chroot de service qui embarque ses propres copies de binaires setuid, `/srv/dnsmasq/usr/lib/openssh/ssh-keysign` par exemple, fait monter le compteur à chaque reconstruction de l'image : déclarez sa racine dans `suid_chroot_paths` et les copies dont l'original existe sur l'hôte passent dans [`inquisitor_fim_suid_chroot_exempt`](inquisitor_fim_suid_chroot_exempt.md), un binaire setuid propre au chroot restant signalé ici.
+
 Un paquet qui installe un nouveau binaire setuid fait monter le compteur jusqu'à la recapture : `inquisitor baseline --collector fim` une fois le chemin reconnu comme légitime. Si `inquisitor_fim_walk_truncated` vaut 1, l'inventaire est partiel et le compteur n'est qu'un minorant.
