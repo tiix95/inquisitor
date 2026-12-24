@@ -19,7 +19,7 @@ Inquisitor n'ouvre aucun port et ne fait tourner aucun démon réseau. Il est in
 | `accounts` | slow | Base des comptes, clés SSH autorisées, droits sudo, fenêtre d'authentification SSH, sessions ouvertes | ~27 |
 | `fail2ban` | slow | État du service et du serveur, inventaire des jails, bannissements et échecs par jail, configuration effective, base de bannissements | ~17 |
 | `fim` | daily | Hachage des fichiers de configuration critiques, inventaire setuid/setgid, permissions dangereuses, fichiers orphelins, exécutables dans les répertoires temporaires | ~18 |
-| `kernel` | fast | Modules chargés, bits de taint, sysctl de sécurité, LSM, lockdown, `ld.so.preload`, pins BPF, kprobes | ~31 |
+| `kernel` | fast | Modules chargés, bits de taint, sysctl de sécurité, LSM, lockdown, `ld.so.preload`, pins BPF, kprobes | ~32 |
 | `logs` | slow | Taille et inode des journaux, état de journald, sous-système d'audit, services de journalisation, permissions de `/var/log` | ~23 |
 | `network` | fast | Sockets en écoute, connexions établies, interfaces et mode promiscuous, ruleset nftables, route par défaut et MAC de la passerelle | ~21 |
 | `packages` | daily | Provenance dpkg, fichiers empaquetés modifiés, binaires sans paquet, inventaire, mises à jour de sécurité en attente, dépôts | ~19 |
