@@ -1,3 +1,24 @@
+inquisitor (0.8.0) unstable; urgency=medium
+
+  * The fim collector can be told which chroots hold copies of host
+    binaries. A service chroot such as /srv/dnsmasq ships its own
+    dbus-daemon-launch-helper, ssh-keysign and polkit-agent-helper-1, so
+    every rebuild of the image made suid_unexpected report three new setuid
+    files that were never new. The new suid_chroot_paths option of the
+    [fim] section takes chroot roots, empty by default, and a setuid or
+    setgid file below one of them is exempted only when the same path
+    exists on the host, as a regular file already carrying the same special
+    bits. A setuid file that exists nowhere else stays reported, so
+    declaring a chroot does not turn it into a place where a binary can be
+    laundered. Exempted files are counted in the new suid_chroot_exempt
+    gauge and kept out of the suid_sgid baseline inventory, which makes
+    suid_missing rise once on the first run after the option is set, until
+    the baseline is captured again.
+  * A chroot declared as / is refused: it would strip nothing and make
+    every setuid file on the host its own original.
+
+ -- tiix <contact@tiix.wtf>  Thu, 24 Dec 2026 00:30:00 +0100
+
 inquisitor (0.7.1) unstable; urgency=medium
 
   * allowed_listen_ports accepts port ranges, written proto/low-high or
