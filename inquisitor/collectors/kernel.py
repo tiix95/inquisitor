@@ -13,10 +13,20 @@ duplicate them.
 
 Options (section [kernel] of the configuration):
   sysctl_expected
-      Comma separated "key=value" pairs. Each key is read from
-      /proc/sys/<key with dots turned into slashes>; the `sysctl` binary is
-      never invoked. A key whose current value differs from the expected one
-      feeds `sysctl_unexpected`.
+      Comma separated entries, written "key=value", "key>=value" or
+      "key<=value". Each key is read from /proc/sys/<key with dots turned
+      into slashes>; the `sysctl` binary is never invoked. A key whose
+      current value does not satisfy its entry feeds `sysctl_unexpected`.
+
+      An operator other than `=` declares the direction in which the host is
+      allowed to exceed the expectation, and a value that exceeds it feeds
+      `sysctl_stricter` instead, logged at info level. The direction has to
+      be declared because strictness cannot be deduced from the number: on
+      `rp_filter` 1 is stricter than 2, on `ip_forward` 0 is stricter than
+      1, and on `suid_dumpable` 0 is the strict value while 1 is the lax
+      one. Only the keys carrying a genuinely stricter value above the
+      expectation use `>=` by default; a boolean knob keeps `=`, which says
+      exactly what it means.
   expected_lsm
       Comma separated list of LSM that must appear in
       /sys/kernel/security/lsm. A missing one feeds `lsm_missing`.
@@ -38,6 +48,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from re import compile as re_compile
 from typing import Callable, ClassVar, Iterator, Mapping, Sequence
@@ -60,6 +71,10 @@ _LOCKDOWN_PATH = Path("/sys/kernel/security/lockdown")
 #: A sysctl key may only contain these characters, which keeps a hostile
 #: configuration file from reaching outside /proc/sys.
 _SYSCTL_KEY_RE = re_compile(r"^[a-z0-9][a-z0-9_.-]*$")
+
+#: Operators accepted in `sysctl_expected`, longest first so that the two
+#: character ones are recognised before the bare equal sign.
+_OPERATORS = (">=", "<=", "=")
 
 #: Depth limit of the bpffs traversal: pins live a couple of levels down.
 _BPF_MAX_DEPTH = 4
@@ -103,6 +118,7 @@ _HELP_TAINT_DANGEROUS = "Taint bits set that indicate forced, out-of-tree or uns
 _HELP_MODULES_DISABLED = "1 when further module loading is disabled"
 _HELP_SYSCTL_VALUE = "Current value of a monitored security sysctl"
 _HELP_SYSCTL_UNEXPECTED = "Monitored sysctl whose value differs from the expected one"
+_HELP_SYSCTL_STRICTER = "Monitored sysctl whose value is stricter than the expected one"
 _HELP_SYSCTL_UNAVAILABLE = "Monitored sysctl that could not be read"
 _HELP_LSM_ENABLED = "1 for each Linux Security Module active in the running kernel"
 _HELP_LSM_MISSING = "Expected Linux Security Modules absent from the running kernel"
@@ -135,18 +151,71 @@ class _Pins:
     truncated: bool
 
 
-def _parse_pairs(entries: Sequence[str]) -> tuple[tuple[str, str], ...]:
-    """Turn "key=value" option entries into validated pairs."""
-    pairs: list[tuple[str, str]] = []
+def _int_pair(first: str, second: str) -> tuple[int, int] | None:
+    """Return both values as integers, None when either one is not numeric."""
+    try:
+        return int(first, 10), int(second, 10)
+    except ValueError:
+        return None
+
+
+class _Verdict(Enum):
+    """How a current sysctl value stands against its expectation."""
+
+    MATCH = "match"
+    STRICTER = "stricter"
+    UNEXPECTED = "unexpected"
+
+
+@dataclass(frozen=True, slots=True)
+class _Expectation:
+    """One entry of `sysctl_expected`, operator included."""
+
+    key: str
+    operator: str
+    value: str
+
+    @property
+    def expression(self) -> str:
+        """The expectation as written in the option, bare for an exact one."""
+        return self.value if self.operator == "=" else f"{self.operator}{self.value}"
+
+    def verdict(self, current: str) -> _Verdict:
+        """Classify a current value: equal, stricter, or unexpected.
+
+        A value is only ever stricter in the direction the operator declares,
+        and never for an exact entry: the option is the single place where
+        the meaning of a sysctl lives.
+        """
+        if current == self.value:
+            return _Verdict.MATCH
+        if self.operator == "=":
+            return _Verdict.UNEXPECTED
+        numbers = _int_pair(current, self.value)
+        if numbers is None:
+            return _Verdict.UNEXPECTED
+        observed, expected = numbers
+        exceeds = observed > expected if self.operator == ">=" else observed < expected
+        return _Verdict.STRICTER if exceeds else _Verdict.UNEXPECTED
+
+
+def _parse_expectations(entries: Sequence[str]) -> tuple[_Expectation, ...]:
+    """Turn "key=value", "key>=value" and "key<=value" entries into expectations."""
+    expectations: list[_Expectation] = []
     for entry in entries:
-        key, separator, value = entry.partition("=")
-        if not separator:
+        for operator in _OPERATORS:
+            key, separator, value = entry.partition(operator)
+            if separator:
+                break
+        else:
             continue
         clean_key = key.strip().lower()
         if not _SYSCTL_KEY_RE.match(clean_key) or ".." in clean_key:
             continue
-        pairs.append((clean_key, value.strip()))
-    return tuple(pairs)
+        expectations.append(
+            _Expectation(key=clean_key, operator=operator, value=value.strip())
+        )
+    return tuple(expectations)
 
 
 def _read_int(path: Path) -> int | None:
@@ -201,10 +270,10 @@ class KernelCollector(Collector):
     description = "Kernel modules, taint and security sysctl drift"
     defaults: ClassVar[Mapping[str, str]] = {
         "sysctl_expected": (
-            "kernel.yama.ptrace_scope=1, "
-            "kernel.kptr_restrict=1, "
+            "kernel.yama.ptrace_scope>=1, "
+            "kernel.kptr_restrict>=1, "
             "kernel.dmesg_restrict=1, "
-            "kernel.unprivileged_bpf_disabled=1, "
+            "kernel.unprivileged_bpf_disabled>=1, "
             "kernel.kexec_load_disabled=1, "
             "net.ipv4.ip_forward=0, "
             "net.ipv4.conf.all.rp_filter=1, "
@@ -315,11 +384,13 @@ class KernelCollector(Collector):
 
     def _sysctl(self, context: Context) -> list[Metric]:
         """Compare every monitored sysctl with its expected value."""
-        pairs = _parse_pairs(context.option_list("sysctl_expected"))
+        expectations = _parse_expectations(context.option_list("sysctl_expected"))
         metrics: list[Metric] = []
         unexpected = 0
+        stricter = 0
         unavailable = 0
-        for key, expected in pairs:
+        for expectation in expectations:
+            key = expectation.key
             content = read_text(_PROC_SYS / key.replace(".", "/"))
             if content is None:
                 unavailable += 1
@@ -337,10 +408,22 @@ class KernelCollector(Collector):
                 )
             except ValueError:
                 pass
-            if current != " ".join(expected.split()):
+            verdict = expectation.verdict(current)
+            if verdict is _Verdict.STRICTER:
+                stricter += 1
+                context.log.info(
+                    "security sysctl %s is %s, stricter than the expected %s",
+                    key,
+                    current,
+                    expectation.expression,
+                )
+            elif verdict is _Verdict.UNEXPECTED:
                 unexpected += 1
                 context.log.warning(
-                    "security sysctl %s is %s, expected %s", key, current, expected
+                    "security sysctl %s is %s, expected %s",
+                    key,
+                    current,
+                    expectation.expression,
                 )
         metrics.append(
             gauge(
@@ -349,6 +432,9 @@ class KernelCollector(Collector):
                 help_text=_HELP_SYSCTL_UNEXPECTED,
                 anomaly=True,
             )
+        )
+        metrics.append(
+            gauge("sysctl_stricter", stricter, help_text=_HELP_SYSCTL_STRICTER)
         )
         metrics.append(
             gauge(

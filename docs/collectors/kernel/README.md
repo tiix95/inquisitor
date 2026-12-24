@@ -12,7 +12,7 @@ Les séries BPF, kprobes, lockdown et AppArmor ne sont émises que si la source 
 
 | Option | Défaut | Effet |
 |---|---|---|
-| `sysctl_expected` | `kernel.yama.ptrace_scope=1, kernel.kptr_restrict=1, kernel.dmesg_restrict=1, kernel.unprivileged_bpf_disabled=1, kernel.kexec_load_disabled=1, net.ipv4.ip_forward=0, net.ipv4.conf.all.rp_filter=1, net.ipv4.conf.all.accept_redirects=0, net.ipv4.conf.all.send_redirects=0, fs.protected_hardlinks=1, fs.protected_symlinks=1, fs.suid_dumpable=0` | Paires clé=valeur séparées par des virgules. Chaque clé est lue dans `/proc/sys` ; un écart alimente `sysctl_unexpected`. |
+| `sysctl_expected` | `kernel.yama.ptrace_scope>=1, kernel.kptr_restrict>=1, kernel.dmesg_restrict=1, kernel.unprivileged_bpf_disabled>=1, kernel.kexec_load_disabled=1, net.ipv4.ip_forward=0, net.ipv4.conf.all.rp_filter=1, net.ipv4.conf.all.accept_redirects=0, net.ipv4.conf.all.send_redirects=0, fs.protected_hardlinks=1, fs.protected_symlinks=1, fs.suid_dumpable=0` | Entrées séparées par des virgules, écrites `clé=valeur`, `clé>=valeur` ou `clé<=valeur`. Chaque clé est lue dans `/proc/sys` ; une valeur qui ne satisfait pas son entrée alimente `sysctl_unexpected`, une valeur qui la dépasse dans la direction déclarée par l'opérateur alimente `sysctl_stricter` et part en journal au niveau info. La direction se déclare par clé parce que la rigueur n'est pas déductible du nombre : sur `rp_filter` 1 est plus strict que 2, sur `ip_forward` 0 est la valeur dure, sur `suid_dumpable` 1 est la laxiste. Seules les clés ayant une valeur réellement plus dure au-dessus de l'attendu utilisent `>=` ; un bouton booléen garde `=`. |
 | `expected_lsm` | `apparmor` | Liste des LSM qui doivent apparaître dans `/sys/kernel/security/lsm`. Un manquant alimente `lsm_missing`. |
 | `bpf_pin_dir` | `/sys/fs/bpf` | Point de montage du pseudo-système de fichiers BPF, parcouru en largeur pour compter les objets épinglés. |
 | `bpf_max_entries` | `2000` | Plafond strict du nombre de pins comptés, pour qu'un bpffs hostile ou énorme ne transforme jamais ce collecteur en parcours de système de fichiers. |
@@ -32,6 +32,7 @@ Les séries BPF, kprobes, lockdown et AppArmor ne sont émises que si la source 
 | [`inquisitor_kernel_taint_dangerous`](inquisitor_kernel_taint_dangerous.md) | **oui** | `InquisitorSecurityHardeningDrift` | Bits de taint de code forcé, hors arbre ou non signé. |
 | [`inquisitor_kernel_sysctl_value`](inquisitor_kernel_sysctl_value.md) | non | aucune | Valeur actuelle d'un sysctl de sécurité surveillé. |
 | [`inquisitor_kernel_sysctl_unexpected`](inquisitor_kernel_sysctl_unexpected.md) | **oui** | `InquisitorSecurityHardeningDrift` | Sysctl surveillés dont la valeur diffère de l'attendue. |
+| [`inquisitor_kernel_sysctl_stricter`](inquisitor_kernel_sysctl_stricter.md) | non | aucune | Sysctl surveillés dont la valeur est plus stricte que l'attendue. |
 | [`inquisitor_kernel_sysctl_unavailable`](inquisitor_kernel_sysctl_unavailable.md) | non | aucune | Sysctl surveillés qui n'ont pas pu être lus. |
 | [`inquisitor_kernel_lsm_enabled`](inquisitor_kernel_lsm_enabled.md) | non | aucune | 1 par Linux Security Module actif. |
 | [`inquisitor_kernel_lsm_missing`](inquisitor_kernel_lsm_missing.md) | **oui** | `InquisitorSecurityHardeningDrift` | LSM attendus absents du noyau en cours. |
@@ -58,6 +59,7 @@ Les séries BPF, kprobes, lockdown et AppArmor ne sont émises que si la source 
 ## Faux positifs connus
 
 - **Un hôte qui route ou forwarde légitimement du trafic** fait échouer `net.ipv4.ip_forward=0` à chaque run. Réduisez `sysctl_expected` plutôt que de laisser une anomalie permanente.
+- **Un hôte durci au-delà de la politique par défaut** ne produit plus d'anomalie sur les clés déclarées avec un opérateur : `kernel.yama.ptrace_scope=2` ou `kernel.kptr_restrict=2` satisfont `>=1` en étant plus durs, et sont comptés dans `sysctl_stricter`. Sur une clé déclarée en égalité stricte, en revanche, toute valeur différente reste un écart, y compris plus dure : c'est voulu, la rigueur n'étant pas monotone (`rp_filter` 1 est plus strict que 2, `suid_dumpable` 1 est plus laxiste que 2).
 - **Un pilote tiers (DKMS, GPU propriétaire, VirtualBox)** positionne `proprietary_module` et souvent `out_of_tree_module` ou `unsigned_module`, donc `taint_dangerous` reste non nul en permanence. Le bit ne redescend jamais : il n'y a pas d'option pour le taire, c'est le seuil de la règle d'alerting qui doit en tenir compte.
 - **Une mise à jour du noyau ou le chargement à la demande d'un module** (montage d'un système de fichiers exotique, branchement d'un périphérique) fait apparaître des modules absents de la baseline. Recapturez la baseline après l'opération : `inquisitor baseline --collector kernel`.
 - **Un hôte sans AppArmor ni SELinux**, par exemple un conteneur, fait de `lsm_missing` une anomalie permanente : videz `expected_lsm`.

@@ -21,7 +21,7 @@ ls docs/collectors/*/inquisitor_accounts_uid0_extra.md
 
 | Collecteur | Tier | Métriques | Périmètre |
 |---|---|---|---|
-| [`kernel`](collectors/kernel/README.md) | `fast` | 31 | De quoi le noyau est fait en ce moment : modules, taint, sysctl de sécurité, LSM, lockdown, hooks userland |
+| [`kernel`](collectors/kernel/README.md) | `fast` | 32 | De quoi le noyau est fait en ce moment : modules, taint, sysctl de sécurité, LSM, lockdown, hooks userland |
 | [`process`](collectors/process/README.md) | `fast` | 15 | Exécution suspecte pendant qu'elle tourne encore : binaire supprimé, binaire remplacé sur le disque, mémoire anonyme, faux thread noyau, traçage |
 | [`network`](collectors/network/README.md) | `fast` | 21 | Surface joignable de l'hôte et chemin que prennent les paquets pour en sortir |
 | [`accounts`](collectors/accounts/README.md) | `slow` | 27 | Identité : base des comptes, clés SSH, droits sudo, fenêtre d'authentification, sessions ouvertes |

@@ -11,7 +11,9 @@
 
 ## Ce qu'elle mesure
 
-Le nombre de sysctl surveillés dont la valeur lue diffère de la valeur attendue. Pour chaque paire clé=valeur de `sysctl_expected`, l'agent lit le fichier correspondant sous `/proc/sys`, les points de la clé devenant des slashs, puis compare. Le binaire `sysctl` n'est jamais invoqué. Toute valeur non nulle est anormale : désactiver `kernel.yama.ptrace_scope` ou activer `net.ipv4.ip_forward` sont des préparatifs classiques d'injection dans un processus ou de rebond réseau.
+Le nombre de sysctl surveillés dont la valeur lue ne satisfait pas son entrée. Pour chaque entrée de `sysctl_expected`, écrite `clé=valeur`, `clé>=valeur` ou `clé<=valeur`, l'agent lit le fichier correspondant sous `/proc/sys`, les points de la clé devenant des slashs, puis compare. Le binaire `sysctl` n'est jamais invoqué. Toute valeur non nulle est anormale : désactiver `kernel.yama.ptrace_scope` ou activer `net.ipv4.ip_forward` sont des préparatifs classiques d'injection dans un processus ou de rebond réseau.
+
+Une valeur qui dépasse l'attendu dans la direction déclarée par l'opérateur ne compte pas ici : elle alimente [`inquisitor_kernel_sysctl_stricter`](inquisitor_kernel_sysctl_stricter.md). Une entrée en égalité stricte, elle, n'accorde jamais ce traitement, y compris à une valeur plus dure : la rigueur d'un sysctl n'est pas déductible de son nombre.
 
 ## Alerte associée
 
@@ -34,4 +36,4 @@ Le journal donne la clé, sa valeur courante et la valeur attendue, en clair. Le
 
 ## Faux positif
 
-Un hôte qui route ou forwarde légitimement du trafic fait échouer `net.ipv4.ip_forward=0` à chaque run. Retirez la paire concernée de `sysctl_expected` plutôt que de laisser une anomalie permanente.
+Un hôte qui route ou forwarde légitimement du trafic fait échouer `net.ipv4.ip_forward=0` à chaque run. Déclarez la valeur réelle de cet hôte, `net.ipv4.ip_forward=1` sur un hyperviseur, plutôt que de retirer la clé : un routage qui s'arrête reste alors visible. Sur un hôte durci au-delà du défaut, `kernel.yama.ptrace_scope=2` et `kernel.kptr_restrict=2` satisfont les entrées `>=1` livrées par défaut et ne comptent plus ici.
