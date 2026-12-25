@@ -37,3 +37,5 @@ Le journal porte la ligne `packages: N packaged file(s) modified:` avec jusqu'à
 ## Faux positif
 
 Les conffiles et les fichiers absents sont déjà exclus par défaut ; vérifiez que `include_conffiles` et `include_missing` sont bien à `false` dans `[packages]` si le compte monte sans raison. Voir aussi la limite sur `path-exclude` dans le [README du collecteur](README.md).
+
+Pour un fichier modifié volontairement et destiné à le rester, il n'y a pas d'option d'exemption : déclarez la modification à dpkg avec une diversion, recette et contrepartie dans « [Assumer une modification volontaire](README.md#assumer-une-modification-volontaire-avec-dpkg-divert) ». Un fichier détourné sort du périmètre de `dpkg -V`, donc confiez-le à `watch_paths` du collecteur `fim` pour qu'il reste suivi par empreinte.

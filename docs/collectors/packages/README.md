@@ -50,10 +50,41 @@ Tier : `daily`. Section de configuration : `[packages]`.
 
 - **Un hôte construit avec des règles `path-exclude`** — toute image de conteneur, toute installation minbase — manque légitimement des milliers de fichiers de documentation. C'est pourquoi `include_missing` reste à `false` : le compte reste visible dans `inquisitor_packages_dpkg_missing_files`, sans drapeau d'anomalie. Alertez dessus directement sur les hôtes où un fichier empaqueté manquant a un sens.
 - **Les conffiles modifiés** sont la normale sur tout hôte configuré : ils sont exclus par défaut de `dpkg_modified_files` et comptés dans `dpkg_modified_conffiles`.
+- **Un fichier empaqueté modifié volontairement et destiné à le rester** fait monter `dpkg_modified_files` à chaque run : il n'existe pas d'option d'exemption dans ce collecteur, parce qu'une liste de chemins que l'agent accepte de ne plus vérifier est aussi une liste d'endroits où un attaquant peut choisir d'atterrir. La réponse est de déclarer la modification à dpkg lui-même, avec une diversion : voir [« Assumer une modification volontaire »](#assumer-une-modification-volontaire-avec-dpkg-divert) ci-dessous.
 - **Un binaire déposé par `pip`, `npm`, `cargo` ou un installateur maison** dans `/usr/bin` ou `/usr/local/bin` compte dans `unpackaged_binaries`. Ajoutez son préfixe à `unpackaged_allowed_prefixes`, ou installez-le hors des répertoires de `path_dirs`.
 - **Toute modification légitime de `/etc/apt/sources.list.d`** (ajout d'un miroir, passage à une nouvelle version stable) met `sources_changed` à 1 jusqu'à la recapture de la baseline.
 - **Un dépôt local volontairement non signé** alimente `untrusted_repositories` en permanence : il n'y a pas d'option d'exemption, c'est le seuil de la règle d'alerting qui doit l'absorber.
 - **`dpkg -V` est long.** Sur un hôte à gros volume de paquets, la commande peut dépasser `verify_timeout` ; `dpkg_verify_unavailable` passe alors à 1 et aucun fichier n'est vérifié du tout, ce qui n'est pas un zéro rassurant mais une absence de contrôle.
+
+## Assumer une modification volontaire avec dpkg-divert
+
+Quand un fichier livré par un paquet est modifié exprès et doit le rester, le faire taire côté agent serait une rustine : la modification resterait invisible pour dpkg, et la prochaine mise à jour du paquet l'écraserait sans prévenir. Une **diversion** règle les deux problèmes à la fois. Elle déclare à dpkg que ce chemin n'est plus à lui, de sorte que la mise à jour écrit ailleurs et que la modification est enregistrée dans la base de dpkg, consultable avec `dpkg-divert --list`.
+
+La recette, pour un fichier déjà modifié dont on veut garder la version locale :
+
+```bash
+# 1. Mettre la version locale de cote
+cp /usr/share/exemple/fichier.conf /root/fichier.conf.local
+
+# 2. Detourner le chemin : dpkg y ecrira desormais sous le nom .distrib
+dpkg-divert --divert /usr/share/exemple/fichier.conf.distrib \
+    --rename /usr/share/exemple/fichier.conf
+
+# 3. Remettre la version locale au chemin d'origine
+cp /root/fichier.conf.local /usr/share/exemple/fichier.conf
+
+# 4. Verifier
+dpkg-divert --list | grep exemple
+dpkg -V
+```
+
+L'étape 2 déplace le fichier présent vers le nom détourné : c'est pour cela que la version locale est sauvegardée d'abord. Juste après la pose, `fichier.conf.distrib` contient donc encore la version modifiée, et non celle du mainteneur ; un `apt install --reinstall <paquet>` y écrit la version d'origine tout de suite, sans toucher au chemin détourné. À chaque mise à jour ultérieure, la version du mainteneur atterrit sur `fichier.conf.distrib`, ce qui permet de comparer et de reporter à la main ce qui mérite de l'être, au lieu de découvrir l'écrasement après coup.
+
+### Ce que la diversion fait vraiment à la vérification
+
+Mesuré sur dpkg 1.22.22 : un fichier détourné **sort entièrement du périmètre de `dpkg -V`**. Ni le chemin d'origine, ni le chemin détourné ne sont vérifiés — dpkg ne déplace pas le contrôle, il l'abandonne. Le compteur `dpkg_modified_files` redescend donc, mais au prix d'un angle mort : une altération ultérieure de ce fichier, par vous ou par quelqu'un d'autre, ne sera plus détectée par ce collecteur.
+
+Le contrôle compensatoire est de confier le fichier à `fim` : ajoutez son chemin à `watch_paths` dans la section `[fim]`. Son empreinte est alors comparée à la baseline à chaque run, et une modification non déclarée ressort dans `inquisitor_fim_files_mismatch_total`. On échange une vérification faite par dpkg contre une vérification faite par la baseline, ce qui est strictement plus fort : la baseline, elle, date de l'instant où l'hôte a été déclaré de confiance, modification volontaire comprise.
 
 ## Voir aussi
 
