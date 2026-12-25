@@ -25,7 +25,7 @@ ls docs/collectors/*/inquisitor_accounts_uid0_extra.md
 | [`process`](collectors/process/README.md) | `fast` | 15 | Exécution suspecte pendant qu'elle tourne encore : binaire supprimé, binaire remplacé sur le disque, mémoire anonyme, faux thread noyau, traçage |
 | [`network`](collectors/network/README.md) | `fast` | 21 | Surface joignable de l'hôte et chemin que prennent les paquets pour en sortir |
 | [`accounts`](collectors/accounts/README.md) | `slow` | 27 | Identité : base des comptes, clés SSH, droits sudo, fenêtre d'authentification, sessions ouvertes |
-| [`fail2ban`](collectors/fail2ban/README.md) | `slow` | 17 | Santé de la contre-mesure anti-force-brute : service, serveur, jails, configuration effective, base de bannissements |
+| [`fail2ban`](collectors/fail2ban/README.md) | `slow` | 15 | Santé de la contre-mesure anti-force-brute : service, processus serveur, jails, base de bannissements |
 | [`logs`](collectors/logs/README.md) | `slow` | 23 | Intégrité de la machinerie qui enregistre les preuves, jamais les preuves elles-mêmes |
 | [`persistence`](collectors/persistence/README.md) | `slow` | 24 | Tous les endroits depuis lesquels du code peut redémarrer |
 | [`fim`](collectors/fim/README.md) | `daily` | 18 | Empreintes des fichiers de configuration critiques et permissions dangereuses du système de fichiers |
@@ -37,7 +37,7 @@ ls docs/collectors/*/inquisitor_accounts_uid0_extra.md
 | Tier | Intervalle | Unité | Ce que la cadence autorise |
 |---|---|---|---|
 | `fast` | 1 minute | `inquisitor@fast.service` | Lectures de `/proc` et `/sys`, deux commandes au plus, run sous la seconde |
-| `slow` | 5 minutes | `inquisitor@slow.service` | Commandes externes (`getent`, `journalctl`, `systemctl`, `fail2ban-client`) et hachage de quelques centaines de fichiers |
+| `slow` | 5 minutes | `inquisitor@slow.service` | Commandes externes (`getent`, `journalctl`, `systemctl`, `who`) et hachage de quelques centaines de fichiers |
 | `daily` | quotidien | `inquisitor@daily.service` | Parcours du système de fichiers et `dpkg -V`, qui se comptent en minutes de lecture disque |
 
 Le découpage suit le coût du collecteur, pas l'importance du signal. Le tier détermine aussi quel journal lire en triage.
@@ -54,7 +54,7 @@ Toutes les fiches ont la même forme :
 
 ## Conventions
 
-Une métrique est nommée `inquisitor_<collecteur>_<métrique>` ; les métriques du runner n'ont pas de segment de collecteur. Toutes sont des gauges, à deux exceptions : `inquisitor_fail2ban_jail_banned_total` et `inquisitor_fail2ban_jail_failed_total` sont des counters, à interroger avec `increase()` ou `rate()`, et un counter ne porte jamais le drapeau d'anomalie.
+Une métrique est nommée `inquisitor_<collecteur>_<métrique>` ; les métriques du runner n'ont pas de segment de collecteur. Toutes sont des gauges, sans exception : un suffixe `_total` désigne un agrégat sur l'instant, jamais un compteur monotone, et se lit donc par sa valeur, pas par un `increase()`.
 
 | Forme du nom | Sens |
 |---|---|
@@ -92,8 +92,8 @@ Un détail d'implémentation gouverne tout cela : `run_command` distingue `execu
 | `accounts` | `getent` | `inquisitor_accounts_tool_unavailable{tool="getent"}` = 1 | Repli sur `/etc/passwd`. La valeur ne vaut 1 que si la liste finale de comptes est **vide**, donc si le repli a lui aussi échoué : la métrique dit « aucune base de comptes lisible », pas « getent manque ». Le repli de `getent group` sur `/etc/group` n'est signalé par aucune métrique. |
 | `accounts` | `journalctl` | `inquisitor_accounts_tool_unavailable{tool="journalctl"}` = 1 | Repli sur la queue de `auth_log`, filtrée par horodatage. Les trois gauges `auth_*_recent` restent émises. |
 | `accounts` | `who` | `inquisitor_accounts_tool_unavailable{tool="who"}` = 1 | `sessions_active` et `sessions_root` ne sont pas émises. |
-| `fail2ban` | `systemctl` | `inquisitor_fail2ban_tool_unavailable{tool="systemctl"}` = 1 | `service_active` et `service_inactive` ne sont pas émises ; le reste de la collecte continue, le serveur étant interrogé par sa propre socket. |
-| `fail2ban` | `fail2ban-client` | `inquisitor_fail2ban_tool_unavailable{tool="fail2ban-client"}` = 1 | Jails, configuration et base de bannissements entièrement sautées. `server_unresponsive` est tout de même émise à 1 quand `fail2ban_expected` est vrai. Client installé mais requête **refusée** : c'est `inquisitor_fail2ban_query_refused{query=...}` qui le dit, avec le drapeau d'anomalie et sans dépendre de `fail2ban_expected`. |
+| `fail2ban` | `systemctl` | `inquisitor_fail2ban_tool_unavailable{tool="systemctl"}` = 1 | `service_active` et `service_inactive` ne sont pas émises ; le reste de la collecte continue, le processus serveur étant vu par son fichier pid et les jails lues dans la base. |
+| `fail2ban` | `/etc/fail2ban` | `inquisitor_fail2ban_tool_unavailable{tool="fail2ban"}` = 1 | Rien d'autre n'est émis, pas même le contrôle de service : un hôte sans fail2ban reste silencieux. `server_dead` est tout de même émise à 1 quand `fail2ban_expected` est vrai. Base présente mais **illisible** : c'est `inquisitor_fail2ban_database_unreadable` qui le dit, avec le drapeau d'anomalie et sans dépendre de `fail2ban_expected`. |
 | `logs` | `journalctl` | `inquisitor_logs_tool_unavailable{tool="journalctl"}` = 1 | Occupation disque, boots, purge et événements noyau sautés. `journal_files` reste émise. |
 | `logs` | `auditctl` | `inquisitor_logs_tool_unavailable{tool="auditctl"}` = 1 | Toutes les métriques d'audit sautées, sauf `audit_missing` quand `audit_expected` est vrai, qui passe alors à 1 avec le drapeau d'anomalie. |
 | `logs` | `systemctl` | `inquisitor_logs_tool_unavailable{tool="systemctl"}` = 1 | `audit_service_active`, `logging_service_active` et `logging_services_inactive` ne sont pas émises. |
@@ -106,4 +106,4 @@ Un détail d'implémentation gouverne tout cela : `run_command` distingue `execu
 | `packages` | `apt-mark` | **aucune métrique** | `packages_held` n'est simplement pas émise. |
 | `packages` | `dpkg-query` | **aucune métrique** | `packages_installed` vaut 0 et la comparaison d'inventaire n'est pas faite. |
 
-Aucune de ces métriques ne porte le drapeau d'anomalie. Trois séries *accompagnent* pourtant une indisponibilité avec le drapeau. Deux le font pour la même raison — sur un hôte où l'outil est déclaré requis, son absence est un constat sur l'hôte et non une limite de l'agent : `inquisitor_logs_audit_missing` quand `audit_expected = true`, et `inquisitor_fail2ban_server_unresponsive` quand `fail2ban_expected = true`. La troisième, `inquisitor_fail2ban_query_refused{query=...}`, répond à un autre cas et ne dépend d'aucune option : un outil présent qui **refuse** de répondre n'est ni une absence d'outil, ni un constat sur l'hôte, c'est l'agent qui a perdu sa visibilité. La valeur 1 d'une métrique de disponibilité veut dire « je n'ai pas pu regarder », jamais « j'ai trouvé quelque chose » : un zéro sur un collecteur dégradé est une absence de contrôle, pas une absence de problème.
+Aucune de ces métriques ne porte le drapeau d'anomalie. Trois séries *accompagnent* pourtant une indisponibilité avec le drapeau. Deux le font pour la même raison — sur un hôte où l'outil est déclaré requis, son absence est un constat sur l'hôte et non une limite de l'agent : `inquisitor_logs_audit_missing` quand `audit_expected = true`, et `inquisitor_fail2ban_server_dead` quand `fail2ban_expected = true`. La troisième, `inquisitor_fail2ban_database_unreadable`, répond à un autre cas et ne dépend d'aucune option : une source présente que l'agent n'arrive pas à lire n'est ni une absence d'outil, ni un constat sur l'hôte, c'est l'agent qui a perdu sa visibilité. La valeur 1 d'une métrique de disponibilité veut dire « je n'ai pas pu regarder », jamais « j'ai trouvé quelque chose » : un zéro sur un collecteur dégradé est une absence de contrôle, pas une absence de problème.

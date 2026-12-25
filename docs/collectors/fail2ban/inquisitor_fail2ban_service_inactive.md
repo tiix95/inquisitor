@@ -14,9 +14,10 @@
 Même lecture que `inquisitor_fail2ban_service_active`, drapeau d'anomalie en
 plus : la série vaut 1 quand fail2ban est attendu sur cet hôte et que
 `systemctl is-active fail2ban` ne répond pas `active`. Elle n'est émise que
-si `fail2ban_expected` est à `true`. Un 1 signifie que la contre-mesure
-anti-force-brute est à l'arrêt sur une machine qui compte dessus : plus rien
-ne ralentit un martèlement.
+si `fail2ban_expected` est à `true`, et pas du tout sur un hôte sans
+`/etc/fail2ban`, où c'est `server_dead` qui porte le constat. Un 1 signifie
+que la contre-mesure anti-force-brute est à l'arrêt sur une machine qui compte
+dessus : plus rien ne ralentit un martèlement.
 
 ## Alerte associée
 
@@ -24,12 +25,13 @@ ne ralentit un martèlement.
 
 ```promql
 inquisitor_fail2ban_service_inactive > 0
-  or inquisitor_fail2ban_server_unresponsive > 0
+  or inquisitor_fail2ban_server_dead > 0
 ```
 
-Le `for` de dix minutes absorbe un redémarrage ordinaire du service. Les deux
-conditions sont dans la même règle parce que le serveur peut ne pas répondre
-alors que l'unité se lit encore comme `active`.
+Le `for` de dix minutes absorbe un redémarrage ordinaire du service. Cette
+série est l'une des deux branches de la règle ; l'autre est
+`inquisitor_fail2ban_server_dead`, parce que le processus serveur peut avoir
+disparu alors que l'unité se lit encore comme `active`.
 
 ## Trouver la source
 

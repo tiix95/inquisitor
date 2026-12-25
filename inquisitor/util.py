@@ -15,11 +15,40 @@ from os import stat
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
 from subprocess import PIPE, TimeoutExpired, run
-from typing import Iterator, Sequence
+from typing import Iterator, Mapping, Sequence
 
 PROC = Path("/proc")
 _READ_CHUNK = 1024 * 1024
 _DEFAULT_TIMEOUT = 30.0
+
+#: Multipliers accepted in a `journalctl --since` style window.
+_WINDOW_UNITS: Mapping[str, int] = {
+    "s": 1,
+    "m": 60,
+    "h": 3600,
+    "d": 86400,
+    "w": 604800,
+}
+
+
+def window_seconds(window: str, fallback: int = 3600) -> int:
+    """Convert a `journalctl --since` style window into seconds."""
+    value = window.strip().lstrip("-").lower()
+    if not value:
+        return fallback
+    unit = value[-1]
+    if unit.isdigit():
+        try:
+            return max(1, int(value))
+        except ValueError:
+            return fallback
+    multiplier = _WINDOW_UNITS.get(unit)
+    if multiplier is None:
+        return fallback
+    try:
+        return max(1, int(float(value[:-1]) * multiplier))
+    except ValueError:
+        return fallback
 
 
 def read_text(path: Path | str, *, limit: int = _READ_CHUNK) -> str | None:

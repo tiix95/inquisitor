@@ -7,16 +7,23 @@
 | Labels | aucun |
 | Anomalie | non |
 | Alerte | aucune règle dédiée |
-| Option | `command_timeout` dans `[fail2ban]` |
+| Option | `database_path` dans `[fail2ban]` |
 
 ## Ce qu'elle mesure
 
-L'agent lit `fail2ban-client status`, aplatit l'arbre ASCII en paires
-clé/valeur et compte les entrées de la clé `jail list`. La série donne donc
-le nombre de jails réellement configurées dans le serveur en cours
-d'exécution, pas dans les fichiers. Elle sert de dénominateur aux autres
-constats : une chute de ce compte est le signal d'une défense qu'on a
-rognée. Elle n'est pas émise quand `fail2ban-client status` est refusé.
+L'agent exécute `SELECT name FROM jails WHERE enabled = 1` dans la base de
+bannissements et compte les lignes rendues. La série donne donc **les jails
+que le serveur a enregistrées comme activées dans sa base**, ce qui n'est pas
+tout à fait « les jails que le serveur a en mémoire à cet instant » : une jail
+ajoutée par un `reload` dont le serveur n'a encore rien écrit n'y est pas, et
+une jail que le serveur vient de retirer peut y rester le temps d'une
+écriture. L'écart se compte en secondes et la table est la seule vue possible
+sans se connecter à la socket de contrôle, voir le
+[README du collecteur](README.md).
+
+Elle sert de dénominateur aux autres constats : une chute de ce compte est le
+signal d'une défense qu'on a rognée. Elle n'est pas émise quand la base est
+absente ou illisible.
 
 ## Alerte associée
 
@@ -28,17 +35,21 @@ contextuelle. Le constat utile, la comparaison à la baseline, est porté par
 ## Trouver la source
 
 ```bash
-fail2ban-client status
+sqlite3 -readonly /var/lib/fail2ban/fail2ban.sqlite3 \
+    "SELECT name FROM jails WHERE enabled = 1 ORDER BY name"
 journalctl -u inquisitor@slow.service --since -1h | grep fail2ban
 grep inquisitor_fail2ban_jails_configured \
     /var/lib/prometheus/node-exporter/inquisitor_fail2ban.prom
 ```
 
-La première commande donne la liste exacte des jails. Le journal signale un
-refus de la requête ou un dépassement de `max_jails`. La troisième vérifie
+La requête est exactement celle de l'agent et donne la liste des noms ; le
+binaire vient du paquet `sqlite3`, qui n'est pas une dépendance de l'agent. Le
+journal signale un dépassement de `max_jails`. La troisième commande vérifie
 que la série est bien écrite dans le fichier textfile.
 
 ## Faux positif
 
 Aucun faux positif connu. Si la série disparaît au lieu de changer de valeur,
-regardez `inquisitor_fail2ban_query_refused{query="status"}`.
+regardez `inquisitor_fail2ban_database_present` et
+`inquisitor_fail2ban_database_unreadable` : sans base lisible, aucune
+métrique de jail n'est émise.

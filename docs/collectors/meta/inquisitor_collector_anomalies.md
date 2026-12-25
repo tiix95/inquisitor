@@ -21,7 +21,7 @@ La somme des valeurs de toutes les métriques marquées « anomalie » par ce co
 inquisitor_collector_anomalies > 0
 ```
 
-La sévérité `info` est volontaire : chaque constat sérieux possède déjà sa règle dédiée, avec la bonne sévérité et le bon délai. Monter celle-ci les doublerait toutes. Un counter ne peut jamais entrer dans cette somme, donc les deux séries `inquisitor_fail2ban_jail_*_total` en sont absentes par construction.
+La sévérité `info` est volontaire : chaque constat sérieux possède déjà sa règle dédiée, avec la bonne sévérité et le bon délai. Monter celle-ci les doublerait toutes. Seules les métriques qui portent le drapeau entrent dans la somme : une série contextuelle, aussi parlante soit-elle, n'y figure jamais.
 
 ## Trouver la source
 

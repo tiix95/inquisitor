@@ -291,8 +291,10 @@ groups:
 
       # fail2ban is a countermeasure, so these rules watch whether it is still
       # doing its job rather than whether it exists. Every metric below is
-      # only emitted on a host where fail2ban-client is installed, so none of
-      # them needs to be scoped to the hosts that run it.
+      # only emitted on a host where fail2ban is installed, so none of them
+      # needs to be scoped to the hosts that run it. The state is read from
+      # the ban database, so none of these rules can tell a server that
+      # stopped answering from one that is simply quiet.
       - alert: InquisitorFail2banJailDisappeared
         expr: inquisitor_fail2ban_jails_missing > 0
         labels:
@@ -304,22 +306,24 @@ groups:
             brute-forcing it. This needs its own rule because jails_missing
             carries no anomaly flag, so the catch-all below will not fire.
 
-      - alert: InquisitorFail2banQueryRefused
-        expr: inquisitor_fail2ban_query_refused > 0
+      - alert: InquisitorFail2banDatabaseUnreadable
+        expr: inquisitor_fail2ban_database_unreadable > 0
         for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "fail2ban-client refused the {{ $labels.query }} query"
+          summary: "The fail2ban ban database cannot be read"
           description: >-
-            The client is installed but the agent cannot read the server.
-            Without this rule the jail metrics would simply stop being
-            emitted, which looks exactly like a host that never ran fail2ban.
+            The file is there and the agent cannot open it, or fail2ban
+            changed its schema on an upgrade. Every jail metric stops being
+            emitted, which looks exactly like a host that never ran fail2ban,
+            so the blindness needs a rule of its own. The journal names the
+            reason, missing tables included.
 
       - alert: InquisitorFail2banDown
         expr: >-
           inquisitor_fail2ban_service_inactive > 0
-            or inquisitor_fail2ban_server_unresponsive > 0
+            or inquisitor_fail2ban_server_dead > 0
         for: 10m
         labels:
           severity: warning
@@ -327,43 +331,9 @@ groups:
           summary: "fail2ban is not protecting this host"
           description: >-
             Emitted only where fail2ban_expected is true. The for clause
-            absorbs an ordinary restart; the server can also be unresponsive
+            absorbs an ordinary restart; the server process can also be gone
             while the unit still reads as active, which is why both are here.
-
-      - alert: InquisitorFail2banJailDeaf
-        expr: >-
-          increase(inquisitor_fail2ban_jail_failed_total[1d]) > 50
-            and increase(inquisitor_fail2ban_jail_banned_total[1d]) == 0
-        labels:
-          severity: warning
-        annotations:
-          summary: "Jail {{ $labels.jail }} sees failures but bans nobody"
-          description: >-
-            The filter matches and the action does not fire: a broken action,
-            an unreachable firewall backend, or a ban time of zero. Deliberately
-            not written as "no bans at all", which is the normal state of a
-            quiet host.
-
-      - alert: InquisitorFail2banJailWatchesNothing
-        expr: inquisitor_fail2ban_jail_file_list_missing > 0
-        labels:
-          severity: warning
-        annotations:
-          summary: "Jail {{ $labels.jail }} is enabled but watches no file"
-          description: >-
-            A file-backend jail with an empty file list is decorative. Usually
-            a logpath pointing at a file the host stopped writing.
-
-      - alert: InquisitorFail2banConfigChanged
-        expr: inquisitor_fail2ban_config_changed > 0
-        labels:
-          severity: warning
-        annotations:
-          summary: "The effective fail2ban configuration differs from the baseline"
-          description: >-
-            Covers jail.local, jail.d, filters and actions in one hash. Adding
-            a jail is ordinary administration: re-run inquisitor baseline to
-            accept it.
+            Neither detects a server that is alive but no longer answering.
 
       - alert: InquisitorFail2banDatabaseGone
         expr: inquisitor_fail2ban_database_present == 0
@@ -377,11 +347,13 @@ groups:
             ban. The for clause lets a package upgrade recreate the file.
 
       - alert: InquisitorFail2banBanSurge
-        expr: increase(inquisitor_fail2ban_jail_banned_total[10m]) > 20
+        expr: inquisitor_fail2ban_jail_bans_recent > 20
         labels:
           severity: info
         annotations:
-          summary: "{{ $value }} bans in 10 minutes on jail {{ $labels.jail }}"
+          summary: >-
+            {{ $value }} bans in the last {{ $labels.window }} on jail
+            {{ $labels.jail }}
           description: >-
             fail2ban working as intended. Informational, but a surge across
             many source networks at once is a distributed attempt rather than
