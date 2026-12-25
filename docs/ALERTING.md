@@ -68,27 +68,24 @@ Les trois règles de péremption n'ont pas de clause `for` : leur expression cro
 | `InquisitorKernelOops` | warning | `inquisitor_logs_kernel_oops_recent > 0` | — | [`logs_kernel_oops_recent`](collectors/logs/inquisitor_logs_kernel_oops_recent.md) |
 | `InquisitorSecurityHardeningDrift` | warning | `sysctl_unexpected`, `lsm_missing` ou `taint_dangerous` de `kernel` | 30m | [`kernel_sysctl_unexpected`](collectors/kernel/inquisitor_kernel_sysctl_unexpected.md), [`kernel_lsm_missing`](collectors/kernel/inquisitor_kernel_lsm_missing.md), [`kernel_taint_dangerous`](collectors/kernel/inquisitor_kernel_taint_dangerous.md) |
 | `InquisitorFail2banJailDisappeared` | warning | `inquisitor_fail2ban_jails_missing > 0` | — | [`fail2ban_jails_missing`](collectors/fail2ban/inquisitor_fail2ban_jails_missing.md) |
-| `InquisitorFail2banQueryRefused` | warning | `inquisitor_fail2ban_query_refused > 0` | 15m | [`fail2ban_query_refused`](collectors/fail2ban/inquisitor_fail2ban_query_refused.md) |
-| `InquisitorFail2banDown` | warning | `inquisitor_fail2ban_service_inactive > 0` ou `inquisitor_fail2ban_server_unresponsive > 0` | 10m | [`fail2ban_service_inactive`](collectors/fail2ban/inquisitor_fail2ban_service_inactive.md), [`fail2ban_server_unresponsive`](collectors/fail2ban/inquisitor_fail2ban_server_unresponsive.md) |
-| `InquisitorFail2banJailDeaf` | warning | `increase(inquisitor_fail2ban_jail_failed_total[1d]) > 50` et `increase(inquisitor_fail2ban_jail_banned_total[1d]) == 0` | — | [`fail2ban_jail_failed_total`](collectors/fail2ban/inquisitor_fail2ban_jail_failed_total.md), [`fail2ban_jail_banned_total`](collectors/fail2ban/inquisitor_fail2ban_jail_banned_total.md) |
-| `InquisitorFail2banJailWatchesNothing` | warning | `inquisitor_fail2ban_jail_file_list_missing > 0` | — | [`fail2ban_jail_file_list_missing`](collectors/fail2ban/inquisitor_fail2ban_jail_file_list_missing.md) |
-| `InquisitorFail2banConfigChanged` | warning | `inquisitor_fail2ban_config_changed > 0` | — | [`fail2ban_config_changed`](collectors/fail2ban/inquisitor_fail2ban_config_changed.md) |
+| `InquisitorFail2banDown` | warning | `inquisitor_fail2ban_service_inactive > 0` ou `inquisitor_fail2ban_server_dead > 0` | 10m | [`fail2ban_service_inactive`](collectors/fail2ban/inquisitor_fail2ban_service_inactive.md), [`fail2ban_server_dead`](collectors/fail2ban/inquisitor_fail2ban_server_dead.md) |
+| `InquisitorFail2banDatabaseUnreadable` | warning | `inquisitor_fail2ban_database_unreadable > 0` | 15m | [`fail2ban_database_unreadable`](collectors/fail2ban/inquisitor_fail2ban_database_unreadable.md) |
 | `InquisitorFail2banDatabaseGone` | warning | `inquisitor_fail2ban_database_present == 0` | 15m | [`fail2ban_database_present`](collectors/fail2ban/inquisitor_fail2ban_database_present.md) |
 | `InquisitorBruteForce` | info | `inquisitor_accounts_auth_failures_recent > 100` | — | [`accounts_auth_failures_recent`](collectors/accounts/inquisitor_accounts_auth_failures_recent.md) |
-| `InquisitorFail2banBanSurge` | info | `increase(inquisitor_fail2ban_jail_banned_total[10m]) > 20` | — | [`fail2ban_jail_banned_total`](collectors/fail2ban/inquisitor_fail2ban_jail_banned_total.md) |
+| `InquisitorFail2banBanSurge` | info | `inquisitor_fail2ban_jail_bans_recent > 20` | — | [`fail2ban_jail_bans_recent`](collectors/fail2ban/inquisitor_fail2ban_jail_bans_recent.md) |
 | `InquisitorAnomalyReported` | info | `inquisitor_collector_anomalies > 0` | 30m | [`collector_anomalies`](collectors/meta/inquisitor_collector_anomalies.md) |
 
-Les `for` ne sont pas arbitraires. `InquisitorDeletedBinaryRunning` attend dix minutes parce qu'un processus tournant sur un binaire supprimé est attendu brièvement après une mise à jour de paquet ; au-delà, c'est un binaire qui s'est effacé lui-même. `InquisitorSecurityHardeningDrift` attend trente minutes pour ne pas déclencher pendant une application de configuration. `InquisitorFail2banDown` attend dix minutes pour absorber un redémarrage ordinaire du service, et `InquisitorFail2banDatabaseGone` quinze pour laisser une mise à jour de paquet recréer le fichier.
+Les `for` ne sont pas arbitraires. `InquisitorDeletedBinaryRunning` attend dix minutes parce qu'un processus tournant sur un binaire supprimé est attendu brièvement après une mise à jour de paquet ; au-delà, c'est un binaire qui s'est effacé lui-même. `InquisitorSecurityHardeningDrift` attend trente minutes pour ne pas déclencher pendant une application de configuration. `InquisitorFail2banDown` attend dix minutes pour absorber un redémarrage ordinaire du service, `InquisitorFail2banDatabaseGone` quinze pour laisser une mise à jour de paquet recréer le fichier, et `InquisitorFail2banDatabaseUnreadable` quinze pour absorber un verrou tenu pendant une rafale de bannissements.
 
-### Les trois règles fail2ban qui demandent une explication
-
-Les huit règles `fail2ban` suivent la logique du reste du fichier, à trois exceptions près qui ne se devinent pas.
+### Les cinq règles fail2ban, et les trois qui ne se devinent pas
 
 `InquisitorFail2banJailDisappeared` **existe parce que `inquisitor_fail2ban_jails_missing` ne porte pas de drapeau d'anomalie**, le helper de comparaison ne marquant que la direction `unexpected`. Le filet de sécurité `InquisitorAnomalyReported` ne l'attraperait donc pas, et désactiver la jail qui surveille un service est précisément l'étape qui précède sa force brute. C'est la seule règle du fichier dont c'est la raison d'être : partout ailleurs, une règle dédiée ne fait qu'affiner la sévérité d'un constat que le filet voit déjà.
 
-`InquisitorFail2banJailDeaf` est la règle qui détecte la **panne silencieuse** : le format d'un log change après une mise à jour, le filtre ne matche plus, fail2ban tourne et ne bannit plus personne. Aucune anomalie ne peut la signaler, puisque les deux séries concernées sont des counters et qu'un counter ne porte jamais le drapeau. Elle est écrite comme « le filtre matche mais l'action ne part pas » — un `increase()` non nul sur `jail_failed_total` face à un `increase()` nul sur `jail_banned_total` — et non comme « aucun bannissement », qui est l'état normal d'un hôte tranquille. Les causes habituelles sont une action cassée, un backend de pare-feu injoignable ou un temps de bannissement à zéro. Les seuils (50 échecs, sur un jour) sont à ajuster par hôte.
+`InquisitorFail2banDatabaseUnreadable` couvre la **cécité de l'agent** : le fichier est là et ne s'ouvre pas, ou fail2ban a changé le schéma de sa base à une montée de version. Toutes les séries de jails cessent alors d'être émises, ce qui ressemble en tout point à un hôte qui n'a jamais fait tourner fail2ban — d'où une règle dédiée plutôt qu'une série absente que personne ne regarde. Le journal du tier `slow` nomme la raison exacte, tables manquantes comprises. Ne la confondez pas avec `InquisitorFail2banDatabaseGone`, qui est le cas inverse, un fichier effacé.
 
-`InquisitorFail2banQueryRefused` couvre le cas où le client est installé mais où l'agent ne peut pas lire le serveur. Sans elle, les métriques de jails cesseraient simplement d'être émises, ce qui ressemble en tout point à un hôte qui n'a jamais fait tourner fail2ban.
+`InquisitorFail2banBanSurge` se lit sur `inquisitor_fail2ban_jail_bans_recent`, une **gauge sur fenêtre**, et son expression n'a donc pas d'`increase()`. La fenêtre est calculée par l'agent, de largeur `ban_window`, parce que l'historique des bannissements est purgé par le `dbpurgeage` de fail2ban : un total lu dans la base décroîtrait à chaque purge et Prometheus lirait cette décroissance comme une remise à zéro de compteur. La règle est en `info`, fail2ban qui bannit faisant son travail ; le signal est la forme du pic, plusieurs jails et plusieurs réseaux source à la fois.
+
+Ce qu'**aucune** règle ne couvre : un serveur vivant qui ne répond plus. L'état vient de la base de bannissements et de systemd, jamais de la socket de contrôle, pour ne pas accorder `CAP_DAC_OVERRIDE` à l'agent — la [fiche du collecteur](collectors/fail2ban/README.md) détaille ce choix. Le faisceau à lire à la main est un `inquisitor_fail2ban_database_age_seconds` élevé sur un hôte exposé, avec `inquisitor_fail2ban_jail_bans_recent` à zéro et `inquisitor_fail2ban_server_running` à 1.
 
 ## Trouver l'origine d'un constat
 
@@ -181,7 +178,7 @@ Dernier maillon : refaire exactement la lecture qu'a faite l'agent, pour confirm
 | Compte UID 0, mot de passe vide, clé SSH, règle sudo, échecs d'authentification | accounts (slow) | `/etc/passwd`, `/etc/group`, `/etc/shadow`, les `~/.ssh/authorized_keys`, les règles sudo, et `journalctl --since=-<fenetre> --no-pager -o cat` |
 | Audit désactivé, oops noyau, log tronqué | logs (slow) | `auditctl -s`, `auditctl -l`, `systemctl is-active auditd`, `journalctl -k --since=-<fenetre>`, `journalctl --disk-usage`, `journalctl --list-boots`, tailles et inodes des fichiers de `/var/log` |
 | Unité, tâche cron, hook de boot, conteneur privilégié | persistence (slow) | les unités systemd via `systemctl`, `systemctl list-timers --all`, cron, `/var/spool/cron/atjobs`, les fichiers d'init de shell, les hooks de boot, `/var/lib/systemd/linger`, et `podman` |
-| Jail absente, serveur muet, configuration modifiée | fail2ban (slow) | `fail2ban-client ping`, `fail2ban-client status`, `fail2ban-client status <jail>`, `fail2ban-client -d`, et la présence de la base de données |
+| Jail désactivée, serveur mort, base de bannissements effacée | fail2ban (slow) | `systemctl is-active fail2ban`, le fichier pid du serveur avec `/proc/<pid>/comm`, et la base de bannissements sqlite ouverte en lecture seule |
 | Fichier critique modifié ou absent, nouveau setuid | fim (daily) | hachage SHA-256 des fichiers surveillés, inventaire setuid/setgid, `lsattr -d`, et `dpkg -S` pour rattacher un chemin à un paquet |
 | Fichier de paquet modifié, mises à jour en attente | packages (daily) | `dpkg -V`, `dpkg-query -W -f '${Package}\n'`, `apt-get -s -q upgrade` |
 
@@ -195,7 +192,7 @@ Les alertes du groupe `inquisitor-health` ne disent rien de la sécurité de l'h
 2. Un collecteur désactivé en configuration. L'agent supprime alors son `.prom`, donc la série disparaît au lieu de passer à zéro. La configuration lue est `/etc/inquisitor/inquisitor.conf`, puis les fragments `/etc/inquisitor/conf.d/*.conf` dans l'ordre alphabétique ; `inquisitor --config PATH` permet d'en tester un autre sans toucher à l'installation.
 3. Un répertoire textfile différent de celui que scrute `node_exporter` : comparez l'option `textfile_dir` avec le `--collector.textfile.directory` de `node_exporter`.
 4. Un run qui dépasse le `TimeoutStartSec=1800` de l'unité.
-5. Une dégradation de visibilité : un outil absent, ou présent mais qui refuse de répondre, se lit dans les métriques `*_tool_unavailable` et `*_query_refused`. La requête d'inventaire complète est dans « Requêtes PromQL utiles ».
+5. Une dégradation de visibilité : un outil absent se lit dans les métriques `*_tool_unavailable`, une source présente que l'agent n'arrive pas à lire dans `inquisitor_fail2ban_database_unreadable`. La requête d'inventaire complète est dans « Requêtes PromQL utiles ».
 
 `InquisitorProcessVisibilityDegraded` est le cas particulier : l'agent tourne sans les capacités dont il a besoin. L'unité accorde `CAP_DAC_READ_SEARCH`, `CAP_SYS_PTRACE`, `CAP_NET_ADMIN`, `CAP_AUDIT_READ` et `CAP_SYSLOG`. Vérifiez ce que l'unité installée accorde réellement :
 
@@ -259,11 +256,11 @@ Collecteurs dégradés, c'est-à-dire ceux dont un outil manque :
 sum by (instance, collector, tool) ({__name__=~"inquisitor_.+_tool_unavailable"}) > 0
 ```
 
-Cette requête ne couvre qu'une partie des angles morts de l'agent. Trois collecteurs signalent une dégradation sous un autre nom (`inquisitor_fim_lsattr_unavailable`, `inquisitor_packages_dpkg_verify_unavailable`, `inquisitor_packages_updates_unavailable`), et un outil présent mais qui refuse de répondre est une perte de visibilité tout aussi réelle qu'un outil absent. Pour l'inventaire complet :
+Cette requête ne couvre qu'une partie des angles morts de l'agent. Trois collecteurs signalent une dégradation sous un autre nom (`inquisitor_fim_lsattr_unavailable`, `inquisitor_packages_dpkg_verify_unavailable`, `inquisitor_packages_updates_unavailable`), et une source présente que l'agent n'arrive pas à lire est une perte de visibilité tout aussi réelle qu'un outil absent. Pour l'inventaire complet :
 
 ```promql
-sum by (instance, collector, tool, query) (
-  {__name__=~"inquisitor_.+_(.*unavailable|query_refused)"}
+sum by (instance, collector, tool) (
+  {__name__=~"inquisitor_.+_(.*unavailable|database_unreadable)"}
 ) > 0
 ```
 

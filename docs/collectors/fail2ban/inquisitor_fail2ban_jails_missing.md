@@ -7,16 +7,17 @@
 | Labels | aucun |
 | Anomalie | non |
 | Alerte | `InquisitorFail2banJailDisappeared` (warning) |
-| Option | `command_timeout` dans `[fail2ban]` |
+| Option | `database_path` dans `[fail2ban]` |
 
 ## Ce qu'elle mesure
 
-L'agent compare la liste de `fail2ban-client status` à celle de la baseline.
-La série compte les jails enregistrées dans la baseline et qui ne sont plus
-configurées dans le serveur. Désactiver la jail qui surveille un service est
-exactement l'étape qui précède sa force brute : la machine se laisse alors
-marteler sans jamais bannir personne. Les noms des jails disparues ne sont
-pas en label, par choix de cardinalité ; ils sont au journal, en `warning`.
+L'agent compare la liste rendue par `SELECT name FROM jails WHERE enabled = 1`
+dans la base de bannissements à celle de la baseline, sous la clé `jails`. La
+série compte les jails enregistrées dans la baseline et qui ne sont **plus
+activées**. Désactiver la jail qui surveille un service est exactement l'étape
+qui précède sa force brute : la machine se laisse alors marteler sans jamais
+bannir personne. Les noms des jails disparues ne sont pas en label, par choix
+de cardinalité ; ils sont au journal, en `warning`.
 
 ## Alerte associée
 
@@ -35,13 +36,16 @@ constat. C'est la seule règle du fichier dont c'est la raison d'être.
 
 ```bash
 journalctl -u inquisitor@slow.service --since -1h | grep fail2ban
-fail2ban-client status
+sqlite3 -readonly /var/lib/fail2ban/fail2ban.sqlite3 \
+    "SELECT name, enabled FROM jails ORDER BY name"
 python3 -m json.tool /var/lib/inquisitor/baseline/fail2ban.json
 ```
 
-Le journal nomme les jails de la baseline qui ne sont plus configurées. La
-deuxième commande donne la liste courante. La troisième donne la liste
-enregistrée comme normale.
+Le journal nomme les jails de la baseline qui ne sont plus activées. La
+requête donne la liste courante avec son drapeau `enabled`, ce qui distingue
+une jail désactivée d'une jail supprimée ; le binaire vient du paquet
+`sqlite3`, qui n'est pas une dépendance de l'agent. La troisième commande
+donne la liste enregistrée comme normale, sous la clé `jails`.
 
 ## Faux positif
 

@@ -11,13 +11,17 @@
 
 ## Ce qu'elle mesure
 
-L'agent fait un `stat` de `database_path`, jamais une ouverture : le schéma
-sqlite est l'affaire privée de fail2ban, et un parser casserait à la
-prochaine mise à jour. La série vaut 1 quand le fichier existe, 0 sinon. Une
-base effacée, c'est l'historique des bannissements détruit et tous les
-bannissements en cours relâchés : la destruction de preuves et la levée de la
-défense en une seule opération. L'absence est aussi journalisée en `warning`,
-avec le chemin.
+L'agent fait un `stat` de `database_path` : la série vaut 1 quand le fichier
+existe et qu'il s'agit d'un fichier régulier, 0 sinon. C'est le test de
+présence, posé avant toute lecture du contenu. Une base effacée, c'est
+l'historique des bannissements détruit et tous les bannissements en cours
+relâchés : la destruction de preuves et la levée de la défense en une seule
+opération. L'absence est aussi journalisée en `warning`, avec le chemin.
+
+Quand la série vaut 1, l'agent ouvre ensuite la base en lecture seule pour en
+tirer les jails. Que cette ouverture réussisse ou non ne change rien à cette
+série-ci : c'est `inquisitor_fail2ban_database_unreadable` qui porte le
+résultat de la lecture.
 
 ## Alerte associée
 
@@ -30,7 +34,9 @@ inquisitor_fail2ban_database_present == 0
 Le `for` de quinze minutes laisse une mise à jour de paquet recréer le
 fichier. La métrique ne porte pas le drapeau d'anomalie, donc le filet
 `InquisitorAnomalyReported` ne l'attrape pas : cette règle est la seule
-couverture de ce constat.
+couverture de ce constat. Ne la confondez pas avec
+`InquisitorFail2banDatabaseUnreadable`, qui couvre le cas inverse, un fichier
+présent dont le contenu ne se lit pas.
 
 ## Trouver la source
 

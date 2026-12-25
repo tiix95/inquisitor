@@ -23,14 +23,6 @@ StateDirectoryMode=0700
 ProtectSystem=strict
 ReadWritePaths=/var/lib/inquisitor
 ReadWritePaths=-/var/lib/prometheus/node-exporter
-# /run/fail2ban is writable for one reason: fail2ban-client checks the socket
-# with access(W_OK) before connecting to it, and that check fails on a
-# read-only mount whatever the uid, so strict would make the fail2ban
-# collector report a refusal on every host where fail2ban runs. Optional, the
-# directory only exists while fail2ban does. Connecting to a unix socket does
-# not need this, which is why systemctl keeps working without a rule of its
-# own.
-ReadWritePaths=-/run/fail2ban
 
 # ProtectHome must stay read-only and not "yes": the accounts collector reads
 # ~/.ssh/authorized_keys, which is a prime persistence location.
@@ -59,6 +51,12 @@ ProtectHostname=yes
 # DAC_READ_SEARCH to read /etc/shadow and every packaged file, SYS_PTRACE for
 # the exe link of another user's process, NET_ADMIN for the nftables ruleset,
 # AUDIT_READ for the auditd status, SYSLOG for the kernel ring buffer.
+#
+# DAC_OVERRIDE is absent on purpose, and that absence is a design constraint
+# on the collectors: an agent that observes must not be able to write. It is
+# why fail2ban is read from its ban database, which DAC_READ_SEARCH opens,
+# rather than from its control socket, which is mode 0700 under a dedicated
+# account and would need write access to reach.
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_NET_ADMIN CAP_AUDIT_READ CAP_SYSLOG
 AmbientCapabilities=

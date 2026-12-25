@@ -44,7 +44,7 @@ from typing import ClassVar, Iterable, Iterator, Mapping, Sequence
 
 from ..metrics import Metric, gauge
 from ..registry import Collector, Context, Tier, register
-from ..util import read_lines, read_tail, read_text, run_command, sha256_text
+from ..util import read_lines, read_tail, read_text, run_command, sha256_text, window_seconds
 from ._common import diff_metrics
 
 _PASSWD = Path("/etc/passwd")
@@ -78,15 +78,6 @@ _LOG_TAIL_BYTES = 2 * 1024 * 1024
 _AUTH_FAILURE_MARKERS = ("failed password", "failed publickey", "authentication failure")
 _AUTH_ACCEPTED_MARKERS = ("accepted password", "accepted publickey", "accepted keyboard")
 _AUTH_INVALID_MARKERS = ("invalid user", "illegal user")
-
-#: Multipliers accepted in `auth_window`, used by the log fallback only.
-_WINDOW_UNITS: Mapping[str, int] = {
-    "s": 1,
-    "m": 60,
-    "h": 3600,
-    "d": 86400,
-    "w": 604800,
-}
 
 _SYSLOG_TRADITIONAL = re_compile(r"^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\b")
 _SYSLOG_RFC3339 = re_compile(r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})")
@@ -170,26 +161,6 @@ def _read_tail(path: Path, limit: int = _LOG_TAIL_BYTES) -> list[str]:
     if text is None:
         return []
     return [line.strip() for line in text.splitlines() if line.strip()]
-
-
-def _window_seconds(window: str, fallback: int = 3600) -> int:
-    """Convert a `journalctl --since` style window into seconds."""
-    value = window.strip().lstrip("-").lower()
-    if not value:
-        return fallback
-    unit = value[-1]
-    if unit.isdigit():
-        try:
-            return max(1, int(value))
-        except ValueError:
-            return fallback
-    multiplier = _WINDOW_UNITS.get(unit)
-    if multiplier is None:
-        return fallback
-    try:
-        return max(1, int(float(value[:-1]) * multiplier))
-    except ValueError:
-        return fallback
 
 
 def _syslog_timestamp(line: str, now: float) -> float | None:
@@ -576,7 +547,7 @@ class AccountsCollector(Collector):
             context.log.info("no authentication source available, tried %s", path)
             return _AuthCounts(failures=0, accepted=0, invalid_user=0)
         now = time()
-        oldest = now - _window_seconds(window)
+        oldest = now - window_seconds(window)
         recent = [
             line
             for line in lines

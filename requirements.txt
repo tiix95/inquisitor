@@ -6,6 +6,11 @@
 #
 # Runtime requirement: python3 >= 3.11 (Debian package: python3)
 #
+# The sqlite3 module of that standard library is used by the fail2ban
+# collector, which reads the ban database read-only rather than talking to
+# the control socket. On Debian it ships with libpython3.x-stdlib, pulled in
+# by python3 itself: nothing extra to install.
+#
 # Optional host binaries, used when present and reported as
 # inquisitor_<collector>_tool_unavailable when missing:
 #   iproute2    (ss)        - listening sockets
