@@ -1,3 +1,54 @@
+inquisitor (0.10.0) unstable; urgency=medium
+
+  * The fail2ban collector reads the ban database instead of the control
+    socket. Since fail2ban 1.x the Debian package runs the server under a
+    dedicated account and leaves its socket in mode 0700, and connecting to
+    a unix socket needs write access to its inode, so every query came back
+    refused on a freshly installed host. The 0.6.1 fix blamed the read-only
+    mount of ProtectSystem=strict and added a writable path for
+    /run/fail2ban; that diagnosis was wrong, the kernel never refuses write
+    access to a special file on a read-only mount, and the rule never did
+    anything. Reaching the socket would have meant granting the whole agent
+    CAP_DAC_OVERRIDE, write access to every file on the host, for one
+    optional collector. Opening the database read-only needs only
+    CAP_DAC_READ_SEARCH, which the agent already holds for /etc/shadow.
+  * What that costs, and it is deliberate: a server that is alive but no
+    longer answering now looks healthy, and the per-filter failure counters
+    are gone because they only ever existed in the running server's memory.
+    server_responsive becomes server_running, backed by the pid file and
+    /proc with a command name check so a stale pid file is not read as a
+    live server, and server_unresponsive becomes server_dead. The effective
+    configuration hash disappears with fail2ban-client -d: watch
+    /etc/fail2ban/jail.local and /etc/fail2ban/jail.d/* with the fim
+    collector instead, which owns file hashing.
+  * jail_banned_total becomes the jail_bans_recent gauge over a window set
+    by the new ban_window option. The ban history is purged on dbpurgeage,
+    so a total read from the database could fall back and Prometheus would
+    read every purge as a counter reset. New alongside it: jail_log_files,
+    which replaces jail_file_list_missing and carries no alert because the
+    database cannot tell a systemd-backend jail from a broken logpath;
+    database_unreadable, which reports a database that will not open or a
+    schema missing one of the tables this collector reads; and
+    database_version, so a schema change is visible before it breaks
+    anything.
+  * A host without fail2ban is silent again. The collector now tests the
+    installation with the new config_dir option before anything else, where
+    it used to query systemd on every host and log that the service was not
+    active every five minutes on each one of them.
+  * Four alert rules go with the metrics they watched: the rule on a
+    refused query is replaced by InquisitorFail2banDatabaseUnreadable, and
+    the ones on a deaf jail, a jail watching no file and a changed
+    configuration are removed.
+  * window_seconds moves to inquisitor.util, where the accounts and
+    fail2ban collectors now share one window parser.
+  * Documented how to own a packaged file on purpose, with dpkg-divert, in
+    the packages collector. Measured on dpkg 1.22.22: a diverted file
+    leaves the scope of dpkg -V entirely, neither the original nor the
+    diverted path being verified, so the recipe comes with its
+    compensating control, adding the path to the fim watch list.
+
+ -- tiix <contact@tiix.wtf>  Thu, 25 Dec 2026 01:05:00 +0100
+
 inquisitor (0.9.0) unstable; urgency=medium
 
   * sysctl_expected accepts comparison operators, written key>=value and
