@@ -113,10 +113,14 @@ Lire `/etc/shadow`, le lien `exe` des processus d'autrui et le ruleset nftables 
 La frontière de privilège réelle est le `CapabilityBoundingSet` de `inquisitor@.service`, pas l'uid :
 
 ```ini
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_NET_ADMIN CAP_AUDIT_READ CAP_SYSLOG
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_NET_ADMIN CAP_AUDIT_CONTROL CAP_SYSLOG
 AmbientCapabilities=
 NoNewPrivileges=yes
 ```
+
+`CAP_AUDIT_CONTROL` est indispensable au bloc audit du collecteur `logs`. Le noyau garde `AUDIT_GET` (`auditctl -s`) et `AUDIT_LIST_RULES` (`auditctl -l`) derrière cette capacité et n'offre aucune variante en lecture seule ; `CAP_AUDIT_READ` n'ouvre que le flux multicast du journal d'audit, qu'aucun collecteur ne lit. Sans elle, `auditctl` refuse avec `You must be root to run this program.` — un message qui désigne la capacité manquante, pas l'uid — et plus rien n'est lu du sous-système d'audit, à l'exception de `inquisitor_logs_audit_service_active`, qui vient de `systemctl`. `inquisitor_logs_audit_unreadable` passe alors à 1.
+
+C'est aussi la seule capacité du jeu qui permette de **modifier** un état, puisqu'elle charge et vide les règles d'audit : une exception assumée à la règle « un agent qui observe n'écrit pas ». Elle n'élargit pas la frontière pour autant, `CAP_SYS_PTRACE` étant déjà accordée et dominant strictement `CAP_AUDIT_CONTROL` pour un processus d'uid 0.
 
 Le reste de l'unit est serré en conséquence : `ProtectSystem=strict` avec `/var/lib/inquisitor` pour seul chemin inscriptible obligatoire, `RestrictAddressFamilies=AF_UNIX AF_NETLINK` (aucune socket vers un pair ; `AF_NETLINK` sert à `ss` et `nft`, qui parlent au noyau), `IPAddressDeny=any`, `MemoryDenyWriteExecute=yes`, filtre d'appels système, `Nice=10`, `IOSchedulingClass=idle`, `CPUQuota=50%`, `MemoryMax=512M`.
 
@@ -131,7 +135,7 @@ Quatre durcissements sont volontairement **désactivés**, parce qu'ils aveugler
 
 `ProtectKernelLogs=no` suit la même logique : le collecteur `logs` compte les messages du noyau via le journal.
 
-Deux chemins inscriptibles s'ajoutent à `/var/lib/inquisitor`, tous deux optionnels, donc sans effet quand le répertoire n'existe pas : `/var/lib/prometheus/node-exporter` pour y déposer les fichiers `.prom`, et `/run/fail2ban` parce que `fail2ban-client` vérifie sa socket par un `access(W_OK)` avant de s'y connecter, test qui échoue sur un montage en lecture seule quel que soit l'uid. Sans cette ligne, le collecteur `fail2ban` signalerait un refus de requête sur tout hôte où fail2ban tourne. Une socket fail2ban placée ailleurs demande un drop-in avec le chemin correspondant.
+Un seul chemin inscriptible s'ajoute à `/var/lib/inquisitor` : `/var/lib/prometheus/node-exporter`, où sont déposés les fichiers `.prom`. Il est déclaré optionnel (`ReadWritePaths=-/var/lib/prometheus/node-exporter`), donc sans effet quand le répertoire n'existe pas. Un répertoire textfile situé ailleurs demande un drop-in portant le chemin correspondant, en plus de l'option `textfile_dir`.
 
 ## Utilisation
 

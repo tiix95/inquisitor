@@ -11,7 +11,7 @@
 
 ## Ce qu'elle mesure
 
-Vaut 1 quand `auditctl -s` répond mais annonce `enabled` à 0, c'est-à-dire quand auditd est installé sur l'hôte et se déclare désactivé. Vaut 0 dans tous les autres cas où `auditctl` a répondu. La série n'existe pas si `auditctl` n'est pas installé.
+Vaut 1 quand `auditctl -s` répond mais annonce `enabled` à 0, c'est-à-dire quand auditd est installé sur l'hôte et se déclare désactivé. Vaut 0 dans tous les autres cas où `auditctl` a répondu. La série n'existe pas si `auditctl` n'est pas installé, ni si l'agent tourne sans `CAP_AUDIT_CONTROL` : le noyau refuse alors la lecture d'état et [`inquisitor_logs_audit_unreadable`](inquisitor_logs_audit_unreadable.md) passe à 1 à sa place.
 
 C'est un constat de sécurité direct. Désactiver l'audit avant d'agir supprime la trace au niveau appel système : plus aucune ouverture de fichier, aucune exécution, aucun changement d'identité n'est enregistré. Un auditd installé et volontairement éteint ne s'explique pas par un accident de configuration.
 

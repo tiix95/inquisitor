@@ -50,15 +50,26 @@ ProtectHostname=yes
 # Privileges: no root powers beyond the five the collectors actually need.
 # DAC_READ_SEARCH to read /etc/shadow and every packaged file, SYS_PTRACE for
 # the exe link of another user's process, NET_ADMIN for the nftables ruleset,
-# AUDIT_READ for the auditd status, SYSLOG for the kernel ring buffer.
+# AUDIT_CONTROL for the audit subsystem state, SYSLOG for the kernel ring
+# buffer.
+#
+# AUDIT_CONTROL is the one capability here that can also change a state, since
+# it loads and clears audit rules. The kernel offers no read-only path to that
+# state: AUDIT_GET, which is auditctl -s, and AUDIT_LIST_RULES, which is
+# auditctl -l, both demand it, while AUDIT_READ only opens the audit multicast
+# stream that no collector reads. Without it auditctl refuses with "You must
+# be root to run this program", libaudit's wording for a missing capability
+# rather than for a wrong uid, and the whole audit section of the logs
+# collector reports nothing. CAP_SYS_PTRACE, already in the set, dominates it
+# for an uid 0 process in any case.
 #
 # DAC_OVERRIDE is absent on purpose, and that absence is a design constraint
-# on the collectors: an agent that observes must not be able to write. It is
-# why fail2ban is read from its ban database, which DAC_READ_SEARCH opens,
-# rather than from its control socket, which is mode 0700 under a dedicated
-# account and would need write access to reach.
+# on the collectors: an agent that observes must not be able to write to the
+# filesystem. It is why fail2ban is read from its ban database, which
+# DAC_READ_SEARCH opens, rather than from its control socket, which is mode
+# 0700 under a dedicated account and would need write access to reach.
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_NET_ADMIN CAP_AUDIT_READ CAP_SYSLOG
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_NET_ADMIN CAP_AUDIT_CONTROL CAP_SYSLOG
 AmbientCapabilities=
 
 # Syscalls

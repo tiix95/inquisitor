@@ -37,10 +37,11 @@ Ordre de triage : vérifier le groupe `inquisitor-health` avant de lire quoi que
 | `InquisitorCollectorFailing` | warning | `inquisitor_collector_success == 0` | 15m | [`collector_success`](collectors/meta/inquisitor_collector_success.md) |
 | `InquisitorNoBaseline` | warning | `inquisitor_baseline_present == 0` | 1h | [`baseline_present`](collectors/meta/inquisitor_baseline_present.md) |
 | `InquisitorProcessVisibilityDegraded` | warning | Plus de la moitié des processus ont un lien `exe` illisible | 15m | [`process_exe_unreadable`](collectors/process/inquisitor_process_exe_unreadable.md), [`process_processes_total`](collectors/process/inquisitor_process_processes_total.md) |
+| `InquisitorAuditUnreadable` | warning | `inquisitor_logs_audit_unreadable > 0` | 15m | [`logs_audit_unreadable`](collectors/logs/inquisitor_logs_audit_unreadable.md) |
 
 Les trois règles de péremption n'ont pas de clause `for` : leur expression croît mécaniquement avec `time()`, donc elle ne peut pas osciller. Un `for` ne ferait que retarder l'alerte au-delà du seuil qu'elle annonce — un collecteur qui tourne chaque minute et dont le seuil est à 300 s a déjà manqué cinq exécutions.
 
-`InquisitorNoBaseline` n'est pas cosmétique : sans baseline, chaque comparaison reste muette par conception, donc l'hôte n'est surveillé qu'à moitié. `InquisitorProcessVisibilityDegraded` signale presque toujours un agent qui ne tourne pas avec les capacités dont il a besoin.
+`InquisitorNoBaseline` n'est pas cosmétique : sans baseline, chaque comparaison reste muette par conception, donc l'hôte n'est surveillé qu'à moitié. `InquisitorProcessVisibilityDegraded` signale presque toujours un agent qui ne tourne pas avec les capacités dont il a besoin, et `InquisitorAuditUnreadable` dit la même chose du sous-système d'audit : `auditctl` répond, mais refuse la lecture d'état faute de `CAP_AUDIT_CONTROL`, et tout le bloc audit du collecteur `logs` disparaît.
 
 ### Groupe `inquisitor-findings`
 
@@ -192,12 +193,13 @@ Les alertes du groupe `inquisitor-health` ne disent rien de la sécurité de l'h
 2. Un collecteur désactivé en configuration. L'agent supprime alors son `.prom`, donc la série disparaît au lieu de passer à zéro. La configuration lue est `/etc/inquisitor/inquisitor.conf`, puis les fragments `/etc/inquisitor/conf.d/*.conf` dans l'ordre alphabétique ; `inquisitor --config PATH` permet d'en tester un autre sans toucher à l'installation.
 3. Un répertoire textfile différent de celui que scrute `node_exporter` : comparez l'option `textfile_dir` avec le `--collector.textfile.directory` de `node_exporter`.
 4. Un run qui dépasse le `TimeoutStartSec=1800` de l'unité.
-5. Une dégradation de visibilité : un outil absent se lit dans les métriques `*_tool_unavailable`, une source présente que l'agent n'arrive pas à lire dans `inquisitor_fail2ban_database_unreadable`. La requête d'inventaire complète est dans « Requêtes PromQL utiles ».
+5. Une dégradation de visibilité : un outil absent se lit dans les métriques `*_tool_unavailable`, une source présente que l'agent n'arrive pas à lire dans `inquisitor_fail2ban_database_unreadable` et `inquisitor_logs_audit_unreadable`. La requête d'inventaire complète est dans « Requêtes PromQL utiles ».
 
-`InquisitorProcessVisibilityDegraded` est le cas particulier : l'agent tourne sans les capacités dont il a besoin. L'unité accorde `CAP_DAC_READ_SEARCH`, `CAP_SYS_PTRACE`, `CAP_NET_ADMIN`, `CAP_AUDIT_READ` et `CAP_SYSLOG`. Vérifiez ce que l'unité installée accorde réellement :
+`InquisitorProcessVisibilityDegraded` et `InquisitorAuditUnreadable` sont les deux cas particuliers : l'agent tourne sans les capacités dont il a besoin. L'unité accorde `CAP_DAC_READ_SEARCH`, `CAP_SYS_PTRACE`, `CAP_NET_ADMIN`, `CAP_AUDIT_CONTROL` et `CAP_SYSLOG` ; la première alerte met en cause `CAP_SYS_PTRACE`, la seconde `CAP_AUDIT_CONTROL`. Vérifiez ce que l'unité installée accorde réellement, sur le tier concerné :
 
 ```bash
 systemctl show inquisitor@fast.service -p CapabilityBoundingSet
+systemctl show inquisitor@slow.service -p CapabilityBoundingSet
 ```
 
 ## Calmer un faux positif
@@ -256,11 +258,11 @@ Collecteurs dégradés, c'est-à-dire ceux dont un outil manque :
 sum by (instance, collector, tool) ({__name__=~"inquisitor_.+_tool_unavailable"}) > 0
 ```
 
-Cette requête ne couvre qu'une partie des angles morts de l'agent. Trois collecteurs signalent une dégradation sous un autre nom (`inquisitor_fim_lsattr_unavailable`, `inquisitor_packages_dpkg_verify_unavailable`, `inquisitor_packages_updates_unavailable`), et une source présente que l'agent n'arrive pas à lire est une perte de visibilité tout aussi réelle qu'un outil absent. Pour l'inventaire complet :
+Cette requête ne couvre qu'une partie des angles morts de l'agent. Trois collecteurs signalent une dégradation sous un autre nom (`inquisitor_fim_lsattr_unavailable`, `inquisitor_packages_dpkg_verify_unavailable`, `inquisitor_packages_updates_unavailable`), et une source présente que l'agent n'arrive pas à lire est une perte de visibilité tout aussi réelle qu'un outil absent (`inquisitor_fail2ban_database_unreadable`, `inquisitor_logs_audit_unreadable`). Pour l'inventaire complet :
 
 ```promql
 sum by (instance, collector, tool) (
-  {__name__=~"inquisitor_.+_(.*unavailable|database_unreadable)"}
+  {__name__=~"inquisitor_.+_(.*unavailable|database_unreadable|audit_unreadable)"}
 ) > 0
 ```
 

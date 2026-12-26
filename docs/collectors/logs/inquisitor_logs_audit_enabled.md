@@ -11,7 +11,7 @@
 
 ## Ce qu'elle mesure
 
-Drapeau `enabled` tel que le rapporte `auditctl -s`, recopié brut. La valeur 0 signifie que l'audit est désactivé, 1 qu'il est actif, 2 qu'il est actif et verrouillé : dans ce dernier cas, les règles ne peuvent plus être modifiées avant un redémarrage. La série n'est émise que si `auditctl` est installé et a accepté de répondre.
+Drapeau `enabled` tel que le rapporte `auditctl -s`, recopié brut. La valeur 0 signifie que l'audit est désactivé, 1 qu'il est actif, 2 qu'il est actif et verrouillé : dans ce dernier cas, les règles ne peuvent plus être modifiées avant un redémarrage. La série n'est émise qu'à deux conditions : `auditctl` installé, et l'agent doté de `CAP_AUDIT_CONTROL`, sans laquelle le noyau refuse la lecture d'état et [`inquisitor_logs_audit_unreadable`](inquisitor_logs_audit_unreadable.md) passe à 1.
 
 Un hôte durci doit être à 2. Un passage de 2 à 1 veut dire que le verrou est tombé, donc que les règles d'audit sont redevenues modifiables : c'est le préalable à leur suppression.
 
