@@ -11,7 +11,7 @@
 
 ## Ce qu'elle mesure
 
-Nombre d'événements d'audit en attente dans la file du noyau au moment de la mesure, repris du champ `backlog` de `auditctl -s`. La série n'est émise que si `auditctl` est installé et a répondu.
+Nombre d'événements d'audit en attente dans la file du noyau au moment de la mesure, repris du champ `backlog` de `auditctl -s`. La série n'est émise que si `auditctl` est installé et si l'agent dispose de `CAP_AUDIT_CONTROL` : sans cette capacité, la lecture d'état est refusée et [`inquisitor_logs_audit_unreadable`](inquisitor_logs_audit_unreadable.md) passe à 1.
 
 La file est normalement proche de zéro : auditd la vide au fil de l'eau. Une file qui reste haute veut dire que le démon ne suit pas, et une file qui atteint sa limite fait commencer les pertes, comptées par `inquisitor_logs_audit_lost`. C'est l'indicateur avancé d'un audit qui va devenir incomplet.
 

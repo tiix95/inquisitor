@@ -11,7 +11,7 @@
 
 ## Ce qu'elle mesure
 
-Nombre d'événements d'audit que le noyau a perdus depuis le démarrage, repris du champ `lost` de `auditctl -s`. La série n'est émise que si `auditctl` est installé et a répondu.
+Nombre d'événements d'audit que le noyau a perdus depuis le démarrage, repris du champ `lost` de `auditctl -s`. La série n'est émise que si `auditctl` est installé et si l'agent dispose de `CAP_AUDIT_CONTROL` : sans cette capacité, la lecture d'état est refusée et [`inquisitor_logs_audit_unreadable`](inquisitor_logs_audit_unreadable.md) passe à 1.
 
 Le compteur monte quand le noyau produit des événements plus vite qu'auditd ne les consomme. Chaque unité perdue est un appel système qui n'a laissé aucune trace. Une progression régulière signifie que l'audit de cet hôte est incomplet en permanence, donc qu'un événement manquant dans un rapport ne prouve rien.
 

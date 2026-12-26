@@ -11,7 +11,7 @@
 
 ## Ce qu'elle mesure
 
-Nombre de règles d'audit actuellement chargées dans le noyau. Le collecteur lance `auditctl -l` et compte les lignes, en excluant celles qui commencent par `no rules`. La série n'est émise que si `auditctl` est installé et a accepté de lister les règles.
+Nombre de règles d'audit actuellement chargées dans le noyau. Le collecteur lance `auditctl -l` et compte les lignes, en excluant celles qui commencent par `no rules`. La série n'est émise que si `auditctl` est installé et a accepté de lister les règles, ce qui exige `CAP_AUDIT_CONTROL` : le noyau garde `AUDIT_LIST_RULES` derrière cette capacité, et sans elle [`inquisitor_logs_audit_unreadable`](inquisitor_logs_audit_unreadable.md) passe à 1.
 
 Un auditd actif mais sans aucune règle n'enregistre rien : la valeur 0 est donc équivalente à un audit éteint, sans que `inquisitor_logs_audit_disabled` ne le signale. Une baisse du nombre de règles est tout aussi parlante : quelqu'un a retiré la surveillance d'un chemin précis avant d'y toucher.
 

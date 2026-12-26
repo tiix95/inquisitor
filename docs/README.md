@@ -26,7 +26,7 @@ ls docs/collectors/*/inquisitor_accounts_uid0_extra.md
 | [`network`](collectors/network/README.md) | `fast` | 21 | Surface joignable de l'hôte et chemin que prennent les paquets pour en sortir |
 | [`accounts`](collectors/accounts/README.md) | `slow` | 27 | Identité : base des comptes, clés SSH, droits sudo, fenêtre d'authentification, sessions ouvertes |
 | [`fail2ban`](collectors/fail2ban/README.md) | `slow` | 15 | Santé de la contre-mesure anti-force-brute : service, processus serveur, jails, base de bannissements |
-| [`logs`](collectors/logs/README.md) | `slow` | 23 | Intégrité de la machinerie qui enregistre les preuves, jamais les preuves elles-mêmes |
+| [`logs`](collectors/logs/README.md) | `slow` | 24 | Intégrité de la machinerie qui enregistre les preuves, jamais les preuves elles-mêmes |
 | [`persistence`](collectors/persistence/README.md) | `slow` | 24 | Tous les endroits depuis lesquels du code peut redémarrer |
 | [`fim`](collectors/fim/README.md) | `daily` | 18 | Empreintes des fichiers de configuration critiques et permissions dangereuses du système de fichiers |
 | [`packages`](collectors/packages/README.md) | `daily` | 19 | Provenance : ce que dpkg sait, ce qu'il ignore, et ce qui est en attente |
@@ -95,7 +95,7 @@ Un détail d'implémentation gouverne tout cela : `run_command` distingue `execu
 | `fail2ban` | `systemctl` | `inquisitor_fail2ban_tool_unavailable{tool="systemctl"}` = 1 | `service_active` et `service_inactive` ne sont pas émises ; le reste de la collecte continue, le processus serveur étant vu par son fichier pid et les jails lues dans la base. |
 | `fail2ban` | `/etc/fail2ban` | `inquisitor_fail2ban_tool_unavailable{tool="fail2ban"}` = 1 | Rien d'autre n'est émis, pas même le contrôle de service : un hôte sans fail2ban reste silencieux. `server_dead` est tout de même émise à 1 quand `fail2ban_expected` est vrai. Base présente mais **illisible** : c'est `inquisitor_fail2ban_database_unreadable` qui le dit, avec le drapeau d'anomalie et sans dépendre de `fail2ban_expected`. |
 | `logs` | `journalctl` | `inquisitor_logs_tool_unavailable{tool="journalctl"}` = 1 | Occupation disque, boots, purge et événements noyau sautés. `journal_files` reste émise. |
-| `logs` | `auditctl` | `inquisitor_logs_tool_unavailable{tool="auditctl"}` = 1 | Toutes les métriques d'audit sautées, sauf `audit_missing` quand `audit_expected` est vrai, qui passe alors à 1 avec le drapeau d'anomalie. |
+| `logs` | `auditctl` | `inquisitor_logs_tool_unavailable{tool="auditctl"}` = 1 | Toutes les métriques d'audit sautées, sauf `audit_missing` quand `audit_expected` est vrai, qui passe alors à 1 avec le drapeau d'anomalie. Un `auditctl` installé qui **refuse** la lecture d'état, faute de `CAP_AUDIT_CONTROL`, est un cas distinct : `inquisitor_logs_audit_unreadable` passe à 1, et aucune métrique d'audit n'est émise, pas même `audit_missing` à 0. |
 | `logs` | `systemctl` | `inquisitor_logs_tool_unavailable{tool="systemctl"}` = 1 | `audit_service_active`, `logging_service_active` et `logging_services_inactive` ne sont pas émises. |
 | `persistence` | `systemctl` | `inquisitor_persistence_tool_unavailable{tool="systemctl"}` = 1 | L'inventaire des unités activées **et** le comptage des timers sont sautés ; les autres familles restent évaluées. |
 | `persistence` | runtime de conteneurs | **aucune métrique** quand le binaire n'est pas installé | Écart à la règle : l'absence est seulement journalisée en `info`. `tool_unavailable{tool="podman"}` n'est émise que si le binaire existe et que `ps` **refuse**. |

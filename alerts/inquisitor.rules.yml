@@ -80,6 +80,22 @@ groups:
             unreadable exe link, so exe_deleted and memfd_exec are blind. The
             agent is most likely not running with the capabilities it needs.
 
+      # Same family: the agent is alive, auditctl is installed, and the audit
+      # state is still unknown. Worth its own rule because it silences
+      # InquisitorAuditDisabled, which would otherwise look like a clean host.
+      - alert: InquisitorAuditUnreadable
+        expr: inquisitor_logs_audit_unreadable > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Inquisitor cannot read the audit subsystem state"
+          description: >-
+            auditctl is installed on {{ $labels.instance }} but refuses the
+            status read, so audit_enabled, audit_lost, audit_backlog and
+            audit_rules are missing and InquisitorAuditDisabled can never
+            fire. The agent is most likely running without CAP_AUDIT_CONTROL.
+
   - name: inquisitor-findings
     rules:
       # The strongest signals first: each of these is hard to produce by

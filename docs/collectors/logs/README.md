@@ -37,6 +37,7 @@ Tier : `slow` (`inquisitor@slow.service`, toutes les 5 minutes). Section de conf
 | [`inquisitor_logs_kernel_oom_recent`](inquisitor_logs_kernel_oom_recent.md) | non | aucune | Messages noyau de manque de mémoire sur la fenêtre. |
 | [`inquisitor_logs_kernel_oops_recent`](inquisitor_logs_kernel_oops_recent.md) | **oui** | `InquisitorKernelOops` | Messages noyau d'oops, BUG ou panic sur la fenêtre. |
 | [`inquisitor_logs_kernel_audit_denials_recent`](inquisitor_logs_kernel_audit_denials_recent.md) | non | aucune | Refus AppArmor ou SELinux sur la fenêtre. |
+| [`inquisitor_logs_audit_unreadable`](inquisitor_logs_audit_unreadable.md) | non | `InquisitorAuditUnreadable` | 1 quand `auditctl` répond mais refuse la lecture de l'état d'audit. |
 | [`inquisitor_logs_audit_enabled`](inquisitor_logs_audit_enabled.md) | non | aucune | Drapeau `enabled` rapporté par `auditctl` (2 signifie verrouillé). |
 | [`inquisitor_logs_audit_disabled`](inquisitor_logs_audit_disabled.md) | **oui** | `InquisitorAuditDisabled` | 1 quand auditd est installé mais se déclare désactivé. |
 | [`inquisitor_logs_audit_missing`](inquisitor_logs_audit_missing.md) | **oui** | `InquisitorAuditDisabled` | 1 quand auditd est attendu sur cet hôte mais absent. |
@@ -49,6 +50,8 @@ Tier : `slow` (`inquisitor@slow.service`, toutes les 5 minutes). Section de conf
 | [`inquisitor_logs_world_writable_logs`](inquisitor_logs_world_writable_logs.md) | **oui** | `InquisitorAnomalyReported` | Fichiers sous le répertoire de logs réinscriptibles par n'importe qui. |
 
 Les événements noyau sont lus via journald et non via `dmesg` : `kernel.dmesg_restrict` masque `dmesg` à un agent non root, alors que le journal reste lisible au groupe `adm`.
+
+Tout le bloc audit dépend de `CAP_AUDIT_CONTROL`. Le noyau garde `auditctl -s` et `auditctl -l` derrière cette capacité et n'offre aucune variante en lecture seule, donc sans elle `auditctl` refuse : `audit_unreadable` passe à 1 et les six séries `audit_enabled`, `audit_disabled`, `audit_missing`, `audit_lost`, `audit_backlog` et `audit_rules` ne sont pas émises. Seule `audit_service_active` subsiste, puisqu'elle vient de `systemctl`. L'unité `inquisitor@.service` accorde cette capacité ; le diagnostic est dans [`inquisitor_logs_audit_unreadable`](inquisitor_logs_audit_unreadable.md).
 
 ## Faux positifs connus
 

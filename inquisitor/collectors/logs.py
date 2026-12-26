@@ -83,6 +83,7 @@ _HELP_AUDIT_LOST = "Audit events lost by the kernel since boot"
 _HELP_AUDIT_BACKLOG = "Audit events waiting in the kernel backlog"
 _HELP_AUDIT_DISABLED = "1 when auditd is installed but reports itself disabled"
 _HELP_AUDIT_MISSING = "1 when auditd is expected on this host but absent"
+_HELP_AUDIT_UNREADABLE = "1 when auditctl is installed but refuses the status read"
 _HELP_AUDIT_SERVICE = "1 when the auditd service is active"
 _HELP_SERVICE_ACTIVE = "1 when an expected logging service is active"
 _HELP_SERVICE_INACTIVE = "Number of expected logging services that are not active"
@@ -361,11 +362,21 @@ class LogsCollector(Collector):
                     "audit_missing", 1, help_text=_HELP_AUDIT_MISSING, anomaly=True
                 )
             return
+        if not status.ok:
+            # auditctl answers "You must be root to run this program" when the
+            # process has no CAP_AUDIT_CONTROL, whatever its uid: the kernel
+            # guards AUDIT_GET with that capability and offers no read-only
+            # path. Nothing was read, so audit_missing stays unpublished here.
+            # Reporting 0 would assert a compliant audit subsystem on the sole
+            # strength of a refusal.
+            context.log.warning(
+                "auditctl -s refused, audit state unknown: %s", status.stderr.strip()
+            )
+            yield gauge("audit_unreadable", 1, help_text=_HELP_AUDIT_UNREADABLE)
+            return
+        yield gauge("audit_unreadable", 0, help_text=_HELP_AUDIT_UNREADABLE)
         if expected:
             yield gauge("audit_missing", 0, help_text=_HELP_AUDIT_MISSING, anomaly=True)
-        if not status.ok:
-            context.log.warning("auditctl -s refused: %s", status.stderr.strip())
-            return
         fields = _parse_audit_status(status.lines())
         yield from _audit_status_metrics(fields)
         rules = run_command(["auditctl", "-l"], timeout=_COMMAND_TIMEOUT)
