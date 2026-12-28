@@ -37,6 +37,20 @@ Le journal donne l'adresse de la passerelle et la nouvelle MAC.
 `/proc/net/arp` confirme l'association courante, et la clé `gateway_mac` de la
 baseline donne la MAC de référence.
 
+## Les hôtes qu'elle ne couvre pas
+
+Un hôte dont la route par défaut est on-link n'émet pas cette métrique : c'est
+le cas d'un lien point à point (PPP, PPPoE, un tunnel WireGuard ou OpenVPN sans
+passerelle, un lien 4G). Un tel lien n'a pas de pair à résoudre en ARP, donc
+pas d'adresse de passerelle, donc aucune MAC à comparer. La limite tient au
+lien, pas au collecteur : publier un 0 constant ferait croire à un contrôle qui
+n'existe pas.
+
+Sur ces hôtes,
+[`default_route_changed`](inquisitor_network_default_route_changed.md) reste
+émise et compare l'interface de sortie, qui est le détournement de routage
+qu'ils peuvent encore subir.
+
 ## Faux positif
 
 Un changement de passerelle côté réseau, bascule VRRP ou remplacement d'un
