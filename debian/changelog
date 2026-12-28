@@ -1,3 +1,45 @@
+inquisitor (0.13.0) unstable; urgency=medium
+
+  * The process collector no longer reports the home of an administrator as
+    a suspicious working directory for a root process. A sudo left open in
+    /home/tiix kept root_cwd_suspicious raised on an administration host,
+    and a sudo -s counts at least twice, the parent sudo and the root shell
+    below it sharing the same cwd. The finding was not wrong, it was
+    misframed: a root shell whose cwd is the home of an account that can
+    already run sudo gives nothing to an attacker holding that account,
+    since he can become root anyway.
+  * The control keeps all its value where it matters. The home of an
+    account that cannot become root is exactly where a root process means
+    something went wrong, so a root cwd in /home/www-data is still
+    reported. The exemption narrows the check to that question instead of
+    weakening it, which is why it is on by default.
+  * The new [process] option exempt_admin_homes, true by default, moves an
+    exempted cwd to the new inquisitor_process_root_cwd_allowed gauge
+    rather than dropping it. That gauge does not carry the anomaly flag, so
+    it feeds no alert and does not reach the InquisitorAnomalyReported net:
+    it is the visibility counterpart of the exemption, the blind spot being
+    counted on the dashboard instead of being silent. Set the option to
+    false on a host where no administrator should ever hold a root shell, a
+    build runner for instance.
+  * The groups come from sudo_groups in the [accounts] section and are
+    never copied into [process]: one source of truth, so the two collectors
+    cannot disagree on who an administrator is. Membership goes through NSS
+    (getgrnam, getpwall), so an LDAP or SSSD account counts like a local
+    one, and the primary group is honoured, a user whose own group is the
+    administrative group being found by his GID rather than by the member
+    list of /etc/group.
+  * The exemption is bounded. A temporary directory is judged first, so it
+    can never disarm temp_dirs: a /tmp cwd stays suspicious even if an
+    administrator home is literally /tmp. A home equal to / or empty is
+    discarded, it would exempt the whole filesystem. The match is an exact
+    path prefix, not a glob, so /home/tiix does not exempt /home/tiixbis,
+    and without home_prefixes the option has no effect at all, the account
+    base not even being read.
+  * etc/inquisitor.conf now documents home_prefixes, which was missing from
+    it, besides the new option.
+
+ -- tiix <contact@tiix.wtf>  Mon, 28 Dec 2026 22:30:00 +0100
+
 inquisitor (0.12.1) unstable; urgency=medium
 
   * The network collector reads the default route of a point to point link.
