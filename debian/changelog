@@ -1,3 +1,39 @@
+inquisitor (0.12.0) unstable; urgency=medium
+
+  * The network collector accepts dynamic_listeners, which takes the listening
+    sockets of an account out of the comparison instead of allowing a port
+    number. It covers the service binding an ephemeral port it cannot be told
+    to fix: the internal DNS resolver of squid picks a new UDP port at every
+    restart, so no allowed_listen_ports entry can name it, and the only other
+    cover would be allowing the whole ephemeral range 32768-60999, where a UDP
+    backdoor would go unnoticed. The exemption is keyed on the owner the
+    kernel reports, never on the process name ss prints, which the process
+    itself chooses and can therefore forge.
+  * Entries are written [proto/]uid:<number> or [proto/]user:<name>. The
+    prefix is mandatory so an entry is never read as the proto/port of
+    allowed_listen_ports, and uid 0 is refused because it owns most of what
+    listens and is also where a socket with an unreadable owner lands. Keeping
+    the protocol matters: udp/user:proxy exempts the resolver socket while the
+    TCP services of the same account stay compared.
+  * A proto/port key is exempted only when every socket behind it belongs to
+    an exempted account, so a second process sharing the port keeps the
+    endpoint under watch. An exempted key feeds neither listen_unexpected nor
+    the baseline, yet it still answers an allowed_listen_ports entry, so it
+    never raises listen_missing. listen_sockets and listen_wildcard keep
+    counting exempted sockets and the new inquisitor_network_listen_dynamic
+    gauge reports how many are exempted, so the total exposure and the size of
+    the blind spot both stay on the dashboard.
+  * The collector now calls ss -H -lntupe, the -e adding the uid token, and
+    the /proc/net/{tcp,tcp6,udp,udp6} fallback reads the owner from its uid
+    column, so the option behaves the same on a host without ss. The limit is
+    accepted rather than hidden: if the exempted service is itself
+    compromised, a malicious socket opened under its account is exempted like
+    the others, which is why the exemption binds one precise account to one
+    protocol and why a default-deny inbound firewall remains the control that
+    matters.
+
+ -- tiix <contact@tiix.wtf>  Mon, 28 Dec 2026 00:00:00 +0100
+
 inquisitor (0.11.0) unstable; urgency=medium
 
   * The systemd unit grants CAP_AUDIT_CONTROL instead of CAP_AUDIT_READ, and
