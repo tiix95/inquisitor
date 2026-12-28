@@ -45,7 +45,7 @@ from typing import ClassVar, Iterable, Iterator, Mapping, Sequence
 from ..metrics import Metric, gauge
 from ..registry import Collector, Context, Tier, register
 from ..util import read_lines, read_tail, read_text, run_command, sha256_text, window_seconds
-from ._common import diff_metrics
+from ._common import DEFAULT_SUDO_GROUPS, diff_metrics
 
 _PASSWD = Path("/etc/passwd")
 _GROUP = Path("/etc/group")
@@ -217,7 +217,7 @@ class AccountsCollector(Collector):
         "allowed_system_shell_accounts": "root, sync",
         "watch_users": "",
         "per_user_key_counts": "false",
-        "sudo_groups": "sudo, admin",
+        "sudo_groups": DEFAULT_SUDO_GROUPS,
         "sudoers_files": "/etc/sudoers, /etc/sudoers.d/*",
         "auth_window": "1h",
         "auth_log": "/var/log/auth.log",

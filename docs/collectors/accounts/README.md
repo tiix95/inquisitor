@@ -14,7 +14,7 @@ Tier : `slow`, unité `inquisitor@slow.service`, toutes les 5 minutes. Section d
 | `allowed_system_shell_accounts` | `root, sync` | Comptes système autorisés à posséder un shell de login. |
 | `watch_users` | (vide) | Comptes dont les `authorized_keys` sont lues. Vide signifie root plus tout compte d'UID supérieur ou égal à `system_uid_max` possédant un répertoire personnel existant. |
 | `per_user_key_counts` | `false` | Expose aussi le compte de clés par compte, en `ssh_authorized_keys{user=...}`. Désactivé par défaut : le label est non borné sur un hôte à nombreux comptes. |
-| `sudo_groups` | `sudo, admin` | Groupes dont l'appartenance donne des droits administratifs sur cet hôte. |
+| `sudo_groups` | `sudo, admin` | Groupes dont l'appartenance donne des droits administratifs sur cet hôte. Le collecteur `process` lit la même option ici pour exempter les répertoires personnels de ces membres, voir [`inquisitor_process_root_cwd_allowed`](../process/inquisitor_process_root_cwd_allowed.md). |
 | `sudoers_files` | `/etc/sudoers, /etc/sudoers.d/*` | Fichiers analysés à la recherche de règles NOPASSWD. |
 | `auth_window` | `1h` | Largeur de la fenêtre d'authentification, passée telle quelle à `journalctl --since` et reprise comme valeur du label `window`. |
 | `auth_log` | `/var/log/auth.log` | Fichier lu quand `journalctl` est indisponible. |

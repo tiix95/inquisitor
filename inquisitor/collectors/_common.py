@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Iterable
 
 from ..baseline import SetDiff
+from ..config import parse_list
 from ..metrics import Metric, gauge
+from ..registry import Context
 from ..util import file_mtime, file_size, is_regular_file, sha256_file
 
 #: Above this size a file is tracked by size and mtime instead of by hash,
@@ -20,6 +22,27 @@ DEFAULT_MAX_HASH_BYTES = 4 * 1024 * 1024
 
 #: How many offending entries a collector names in the journal per finding.
 MAX_LOGGED_ENTRIES = 20
+
+#: Groups whose membership grants administrative rights, and the section
+#: the option lives in. Two probes ask the same question of it: `accounts`
+#: reports who belongs to them, `process` exempts the home directories of
+#: those members. One declaration, so the two can never disagree on who an
+#: administrator is.
+DEFAULT_SUDO_GROUPS = "sudo, admin"
+ACCOUNTS_SECTION = "accounts"
+
+
+def sudo_groups(context: Context) -> tuple[str, ...]:
+    """Return the administrative groups, as the accounts collector sees them.
+
+    The option is read from the [accounts] section whatever the collector
+    asking, because that is where an administrator looking for "who can
+    become root" expects to set it. A collector outside that section reads
+    it from there rather than keeping a copy of the list, so one edit moves
+    every probe that depends on it.
+    """
+    raw = context.config.raw(ACCOUNTS_SECTION, "sudo_groups")
+    return parse_list(DEFAULT_SUDO_GROUPS if raw is None else raw)
 
 
 def diff_metrics(

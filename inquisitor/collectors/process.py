@@ -39,6 +39,17 @@ Options (section [process] of the configuration):
   home_prefixes
       Path prefixes holding user home directories, suspicious as the working
       directory of a root process.
+  exempt_admin_homes
+      True by default. The home directory of a member of an administrative
+      group stops being suspicious as the working directory of a root
+      process, and is counted in `root_cwd_allowed` instead of
+      `root_cwd_suspicious`. A root shell in the home of an account that
+      can already run sudo gives an attacker holding that account nothing
+      new, while the same shell in the home of an account that cannot
+      become root is the finding this check exists for. The groups come
+      from `sudo_groups` in the [accounts] section, so the two collectors
+      never disagree on who an administrator is. A temporary directory is
+      judged first, so this exemption can never disarm `temp_dirs`.
   kernel_thread_names
       Comm prefixes used by real kernel threads. A process matching one of
       them while owning a readable exe link, or while not descending from
@@ -51,13 +62,16 @@ Options (section [process] of the configuration):
 from __future__ import annotations
 
 from dataclasses import dataclass
+from grp import getgrnam
 from os import readlink
 from pathlib import Path
+from pwd import getpwall
 from typing import ClassVar, Iterator, Mapping, Sequence
 
 from ..metrics import Metric, gauge
 from ..registry import Collector, Context, Tier, register
 from ..util import iter_pids, matches_any, proc_file, read_text
+from ._common import sample, sudo_groups
 
 #: Suffix the kernel appends to the exe link of a deleted binary.
 _DELETED_SUFFIX = " (deleted)"
@@ -67,6 +81,11 @@ _MEMFD_MARKER = "memfd:"
 
 #: PIDs that legitimately have no parent inside /proc.
 _KERNEL_PARENTS = frozenset({0, 2})
+
+#: Verdicts of the root working directory check. Anything else is fine and
+#: is reported as None.
+_CWD_SUSPICIOUS = "suspicious"
+_CWD_ALLOWED = "allowed"
 
 _HELP_TOTAL = "Number of processes currently running"
 _HELP_ROOT = "Number of processes running with an effective UID of 0"
@@ -84,6 +103,9 @@ _HELP_EXE_IN_TEMP_ALLOWED = (
 _HELP_EXE_UNEXPECTED = "Processes whose executable lives outside the allowed path prefixes"
 _HELP_IMPOSTOR = "Processes impersonating a kernel thread"
 _HELP_ROOT_CWD = "Root processes working from a temporary or home directory"
+_HELP_ROOT_CWD_ALLOWED = (
+    "Root processes working from the home of an administrative group member"
+)
 _HELP_TRACED = "Processes traced by an unexpected tracer"
 _HELP_SETUID = "Processes whose real UID differs from an effective UID of 0"
 _HELP_EXE_UNREADABLE = "Processes whose executable link could not be resolved"
@@ -192,6 +214,40 @@ def _has_prefix(path: str, prefixes: Sequence[str]) -> str | None:
     return None
 
 
+def _admin_homes(context: Context) -> frozenset[str]:
+    """Return the home directories of the administrative group members.
+
+    Membership is read through NSS, so an account served by LDAP or SSSD
+    counts like a local one, and the primary group is honoured too: a user
+    whose own group is the administrative one does not appear in the
+    member field of /etc/group.
+
+    A home of `/`, or an empty one, is dropped. Kept as a prefix it would
+    exempt every directory on the host, which is the opposite of what
+    narrowing an exemption means.
+    """
+    groups = sudo_groups(context)
+    if not groups:
+        return frozenset()
+    members: set[str] = set()
+    gids: set[int] = set()
+    for name in groups:
+        try:
+            entry = getgrnam(name)
+        except KeyError:
+            continue
+        gids.add(entry.gr_gid)
+        members.update(entry.gr_mem)
+    homes: set[str] = set()
+    for account in getpwall():
+        if account.pw_name not in members and account.pw_gid not in gids:
+            continue
+        home = account.pw_dir.rstrip("/")
+        if home:
+            homes.add(home)
+    return frozenset(homes)
+
+
 def _looks_like_kernel_thread(comm: str, names: Sequence[str]) -> bool:
     """Tell whether a comm matches one of the kernel thread name prefixes."""
     return any(comm.startswith(name) for name in names if name)
@@ -254,6 +310,7 @@ class ProcessCollector(Collector):
         "temp_exec_allowed": "",
         "allowed_exe_prefixes": "/usr, /bin, /sbin, /opt, /snap, /srv",
         "home_prefixes": "/home",
+        "exempt_admin_homes": "true",
         "kernel_thread_names": (
             "kworker, ksoftirqd, kthreadd, migration, rcu_, kdevtmpfs, "
             "kcompactd, khugepaged, kswapd, kauditd, kblockd, irq/"
@@ -276,6 +333,9 @@ class ProcessCollector(Collector):
         homes = context.option_list("home_prefixes")
         thread_names = context.option_list("kernel_thread_names")
         ignored_tracers = frozenset(context.option_list("ignore_tracers"))
+        admin_homes: Sequence[str] = ()
+        if homes and context.option_bool("exempt_admin_homes", True):
+            admin_homes = sorted(_admin_homes(context))
 
         processes: list[_ProcessInfo] = []
         for pid in iter_pids():
@@ -292,6 +352,8 @@ class ProcessCollector(Collector):
         unexpected_path = 0
         impostors = 0
         root_cwd = 0
+        root_cwd_allowed = 0
+        allowed_cwds: set[str] = set()
         traced = 0
         escalated = 0
         unreadable = 0
@@ -340,9 +402,13 @@ class ProcessCollector(Collector):
             if self._is_impostor(info, thread_names):
                 impostors += 1
                 self._warn(context, info, "impersonates a kernel thread")
-            if self._has_suspicious_cwd(info, temp_dirs, homes):
+            verdict = self._classify_cwd(info, temp_dirs, homes, admin_homes)
+            if verdict == _CWD_SUSPICIOUS:
                 root_cwd += 1
                 self._warn(context, info, f"root process works from {info.cwd.target}")
+            elif verdict == _CWD_ALLOWED:
+                root_cwd_allowed += 1
+                allowed_cwds.add(info.cwd.target or "")
             if info.tracer_pid and comms.get(info.tracer_pid, "") not in ignored_tracers:
                 traced += 1
                 self._warn(
@@ -351,6 +417,13 @@ class ProcessCollector(Collector):
                     f"traced by pid {info.tracer_pid} "
                     f"({comms.get(info.tracer_pid, 'unknown')})",
                 )
+
+        if root_cwd_allowed:
+            context.log.info(
+                "root processes working from an administrator home: %d (%s)",
+                root_cwd_allowed,
+                sample(allowed_cwds),
+            )
 
         metrics = [
             gauge("exe_deleted", deleted, help_text=_HELP_EXE_DELETED, anomaly=True),
@@ -370,6 +443,9 @@ class ProcessCollector(Collector):
             ),
             gauge(
                 "root_cwd_suspicious", root_cwd, help_text=_HELP_ROOT_CWD, anomaly=True
+            ),
+            gauge(
+                "root_cwd_allowed", root_cwd_allowed, help_text=_HELP_ROOT_CWD_ALLOWED
             ),
             gauge("traced_processes", traced, help_text=_HELP_TRACED, anomaly=True),
             gauge("setuid_escalated", escalated, help_text=_HELP_SETUID),
@@ -436,14 +512,31 @@ class ProcessCollector(Collector):
         return info.pid not in _KERNEL_PARENTS and info.ppid not in _KERNEL_PARENTS
 
     @staticmethod
-    def _has_suspicious_cwd(
-        info: _ProcessInfo, temp_dirs: Sequence[str], homes: Sequence[str]
-    ) -> bool:
-        """Tell whether a root process works from a writable, odd directory."""
+    def _classify_cwd(
+        info: _ProcessInfo,
+        temp_dirs: Sequence[str],
+        homes: Sequence[str],
+        admin_homes: Sequence[str],
+    ) -> str | None:
+        """Classify where a root process works from, None when it is fine.
+
+        A temporary directory is judged before a home, so an exemption can
+        never disarm the `temp_dirs` branch: an administrator whose home
+        sits under /var/tmp does not turn that directory into a blind spot.
+
+        Inside a home, membership of an administrative group is what tells
+        a routine session from a finding. A root shell in the home of an
+        account that can already run sudo grants an attacker holding that
+        account nothing it did not have; the same shell in the home of an
+        account that cannot become root means something went wrong.
+        """
         if not info.is_root or info.cwd.target is None:
-            return False
+            return None
         path = info.cwd.target
-        return (
-            _has_prefix(path, temp_dirs) is not None
-            or _has_prefix(path, homes) is not None
-        )
+        if _has_prefix(path, temp_dirs) is not None:
+            return _CWD_SUSPICIOUS
+        if _has_prefix(path, homes) is None:
+            return None
+        if _has_prefix(path, admin_homes) is not None:
+            return _CWD_ALLOWED
+        return _CWD_SUSPICIOUS
