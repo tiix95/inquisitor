@@ -32,6 +32,20 @@ Options, declared in the [network] configuration section:
   `promiscuous_dynamic` keep the exempted count visible, and the names go
   to the journal at info level. Keep each pattern as narrow as the host
   allows, because an exempted name is also a name an attacker can pick.
+- `dynamic_listeners` (default empty): accounts whose listening sockets stay
+  out of the comparison, written `[proto/]uid:<number>` or
+  `[proto/]user:<name>`. This answers the service that binds an ephemeral
+  port it cannot be told to fix, the internal DNS resolver of Squid being
+  the usual case: the port changes at every restart, so no entry of
+  `allowed_listen_ports` can name it, and the only other way out would be to
+  allow the whole ephemeral range, where a UDP backdoor would then sit
+  unseen. The exemption keys on the owner the kernel reports, never on the
+  process name `ss` prints, which the process itself chooses. uid 0 is
+  refused: it owns most of what listens, and it is also where an unreadable
+  owner lands. Keep the protocol on every entry, otherwise the TCP services
+  of the account leave the comparison as well. Nothing is hidden:
+  `listen_dynamic` keeps the exempted count visible and the endpoints go to
+  the journal at info level.
 """
 
 from __future__ import annotations
@@ -40,7 +54,8 @@ from dataclasses import dataclass
 from ipaddress import ip_address
 from json import JSONDecodeError, dumps, loads
 from pathlib import Path
-from typing import Any, ClassVar, Iterable, Iterator, Mapping, Sequence
+from pwd import getpwnam
+from typing import Any, Callable, ClassVar, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 from ..metrics import Metric, gauge
 from ..registry import Collector, Context, Tier, register
@@ -75,6 +90,19 @@ _PROTOCOLS: tuple[str, ...] = ("tcp", "udp")
 #: Addresses that mean "every local address", as spelled by ss.
 _WILDCARD_ADDRESSES = frozenset({"0.0.0.0", "::", "*", "[::]", ""})
 
+#: Token `ss -e` uses for the owner of a socket, and the uid a socket
+#: carries when that token is absent or unreadable.
+_SS_UID_PREFIX = "uid:"
+_UNKNOWN_UID = 0
+
+#: Field of /proc/net/{tcp,udp} holding the owner, after sl, the two
+#: addresses, the state, the two queues and the retransmit counter.
+_PROC_UID_FIELD = 7
+
+#: Prefixes a `dynamic_listeners` entry uses to name an account.
+_OWNER_BY_UID = "uid"
+_OWNER_BY_NAME = "user"
+
 #: IFF_PROMISC in /sys/class/net/<iface>/flags.
 _IFF_PROMISC = 0x100
 
@@ -84,6 +112,7 @@ _RTF_GATEWAY = 0x0002
 _HELP_TOOL = "1 when an external tool this collector relies on is missing or refused"
 _HELP_LISTEN = "Distinct endpoints in a listening state"
 _HELP_WILDCARD = "Listening endpoints bound to every local address"
+_HELP_LISTEN_DYNAMIC = "Listening endpoints owned by an account matching dynamic_listeners"
 _HELP_LISTEN_UNEXPECTED = "Listening endpoints that are neither allowed nor in the baseline"
 _HELP_LISTEN_MISSING = "Expected listening endpoints that are not listening any more"
 _HELP_ESTABLISHED = "Established TCP connections"
@@ -113,6 +142,7 @@ class _Endpoint:
     proto: str
     address: str
     port: str
+    uid: int
 
     @property
     def key(self) -> str:
@@ -161,6 +191,31 @@ def _is_public(address: str) -> bool:
     )
 
 
+def _uid_from_ss(fields: Sequence[str]) -> int:
+    """Read the `uid:` token of an `ss -e` line, 0 when it is absent.
+
+    ss prints the token only for a non-zero uid, and its position moves
+    with the other extended fields and with the process list, whose names
+    may themselves contain a space; the tail of the line is therefore
+    scanned for the token rather than indexed.
+    """
+    for entry in fields:
+        if entry.startswith(_SS_UID_PREFIX):
+            try:
+                return int(entry[len(_SS_UID_PREFIX) :], 10)
+            except ValueError:
+                return _UNKNOWN_UID
+    return _UNKNOWN_UID
+
+
+def _uid_from_proc(fields: Sequence[str]) -> int:
+    """Read the owner column of a /proc/net socket line, 0 when unreadable."""
+    try:
+        return int(fields[_PROC_UID_FIELD], 10)
+    except (IndexError, ValueError):
+        return _UNKNOWN_UID
+
+
 @dataclass(frozen=True, slots=True)
 class _PortRule:
     """One parsed entry of `allowed_listen_ports`."""
@@ -207,18 +262,73 @@ def _parse_port_rule(entry: str) -> _PortRule | None:
     return _PortRule(raw=entry, proto=proto or None, low=low, high=high)
 
 
-def _parse_port_rules(entries: Sequence[str]) -> tuple[list[_PortRule], list[str]]:
-    """Split the option into usable rules and entries to complain about.
+@dataclass(frozen=True, slots=True)
+class _OwnerRule:
+    """One parsed entry of `dynamic_listeners`."""
 
-    An unparsable entry is dropped rather than silently turned into an
-    endpoint nothing can ever match. When none of them parses, the caller
-    is left with no rule at all and falls back on the baseline: a mistyped
-    option must not make every listening socket unexpected.
+    raw: str
+    proto: str | None
+    uid: int
+
+    def covers(self, endpoint: _Endpoint) -> bool:
+        """Tell whether an observed endpoint belongs to this account."""
+        if self.proto is not None and self.proto != endpoint.proto:
+            return False
+        return endpoint.uid == self.uid
+
+
+def _parse_owner_rule(entry: str) -> _OwnerRule | None:
+    """Parse one exempted account, None when it names none.
+
+    Two shapes are accepted, `uid:<number>` and `user:<name>`, each
+    optionally prefixed by a protocol: `udp/uid:13`, `udp/user:proxy`.
+    Without a protocol the rule covers every protocol. The prefix is
+    mandatory so that an entry can never be read as the `proto/port` of
+    `allowed_listen_ports`, where `udp/53` means something else entirely.
+
+    uid 0 is refused. It owns most of what listens on a host, so exempting
+    it would empty the comparison, and it is also the uid a socket carries
+    when its owner could not be read: an unreadable owner must not become
+    an exempted one.
     """
-    rules: list[_PortRule] = []
+    proto, _, owner = entry.rpartition("/")
+    kind, separator, value = owner.partition(":")
+    if not separator:
+        return None
+    if kind == _OWNER_BY_UID:
+        try:
+            uid = int(value, 10)
+        except ValueError:
+            return None
+    elif kind == _OWNER_BY_NAME:
+        try:
+            uid = getpwnam(value).pw_uid
+        except KeyError:
+            return None
+    else:
+        return None
+    if uid == _UNKNOWN_UID:
+        return None
+    return _OwnerRule(raw=entry, proto=proto or None, uid=uid)
+
+
+_Rule = TypeVar("_Rule")
+
+
+def _split_rules(
+    entries: Sequence[str], parse: Callable[[str], _Rule | None]
+) -> tuple[list[_Rule], list[str]]:
+    """Split an option into usable rules and entries to complain about.
+
+    An unparsable entry is dropped rather than silently turned into a rule
+    nothing can ever match. When none of them parses, the caller is left
+    with no rule at all and falls back on its default behaviour: a mistyped
+    option must not make every listening socket unexpected, nor exempt one.
+    """
+    rules: list[_Rule] = []
     invalid: list[str] = []
     for entry in entries:
-        rule = _parse_port_rule(entry)
+        rule = parse(entry)
         if rule is None:
             invalid.append(entry)
         else:
@@ -227,25 +337,32 @@ def _parse_port_rules(entries: Sequence[str]) -> tuple[list[_PortRule], list[str
 
 
 def _confront_allowed(
-    keys: Iterable[str], rules: Sequence[_PortRule]
+    keys: Iterable[str], exempt: Iterable[str], rules: Sequence[_PortRule]
 ) -> tuple[set[str], set[str]]:
     """Compare observed `proto/port` keys with the allowed endpoints.
 
     Returns what is listening without being allowed, and what is expected
-    without listening.
+    without listening. An exempted key, one every socket of which belongs
+    to a `dynamic_listeners` account, is never unexpected, and it still
+    answers for an allowed entry: an exemption takes a socket out of the
+    comparison, it does not turn an allowed port into a missing one.
     """
+    exempted = set(exempt)
     observed: list[tuple[str, str, int]] = []
     unexpected: set[str] = set()
-    for key in set(keys):
+    for key in set(keys) | exempted:
         proto, _, port_text = key.partition("/")
         try:
             port = int(port_text, 10)
         except ValueError:
-            unexpected.add(key)
+            if key not in exempted:
+                unexpected.add(key)
             continue
         observed.append((key, proto, port))
 
     for key, proto, port in observed:
+        if key in exempted:
+            continue
         if not any(rule.covers(proto, port) for rule in rules):
             unexpected.add(key)
     missing = {
@@ -268,6 +385,7 @@ class NetworkCollector(Collector):
         "allowed_listen_ports": "",
         "command_timeout": "5",
         "dynamic_interfaces": "",
+        "dynamic_listeners": "",
     }
 
     def collect(self, context: Context) -> Iterator[Metric]:
@@ -299,16 +417,20 @@ class NetworkCollector(Collector):
             sum(1 for endpoint in endpoints if endpoint.wildcard),
             help_text=_HELP_WILDCARD,
         )
-        keys = {endpoint.key for endpoint in endpoints}
+        exempt = self._exempted(context, endpoints)
+        yield gauge("listen_dynamic", len(exempt), help_text=_HELP_LISTEN_DYNAMIC)
+        keys = {endpoint.key for endpoint in endpoints} - exempt
         diff = context.baseline.diff_set("listen", keys)
-        rules, invalid = _parse_port_rules(context.option_list("allowed_listen_ports"))
+        rules, invalid = _split_rules(
+            context.option_list("allowed_listen_ports"), _parse_port_rule
+        )
         if invalid:
             context.log.warning(
                 "allowed_listen_ports entries ignored, neither a port nor a range: %s",
                 invalid,
             )
         if rules:
-            unexpected, absent = _confront_allowed(keys, rules)
+            unexpected, absent = _confront_allowed(keys, exempt, rules)
             if unexpected:
                 context.log.warning("unexpected listening endpoints: %s", sorted(unexpected))
             if absent:
@@ -334,9 +456,47 @@ class NetworkCollector(Collector):
         )
 
     @staticmethod
+    def _exempted(context: Context, endpoints: Iterable[_Endpoint]) -> set[str]:
+        """Return the endpoint keys `dynamic_listeners` takes out.
+
+        A key is exempted only when every socket carrying it belongs to an
+        exempted account. A port shared with another owner stays in the
+        comparison, which is one more reason to write the protocol prefix
+        of an entry: without it, the proxy port of Squid leaves the
+        comparison along with its DNS socket.
+        """
+        rules, invalid = _split_rules(
+            context.option_list("dynamic_listeners"), _parse_owner_rule
+        )
+        if invalid:
+            context.log.warning(
+                "dynamic_listeners entries ignored, expected [proto/]uid:<number> or "
+                "[proto/]user:<name> naming an existing account other than root: %s",
+                invalid,
+            )
+        if not rules:
+            return set()
+        exempt: set[str] = set()
+        kept: set[str] = set()
+        for endpoint in endpoints:
+            if any(rule.covers(endpoint) for rule in rules):
+                exempt.add(endpoint.key)
+            else:
+                kept.add(endpoint.key)
+        exempt -= kept
+        if exempt:
+            context.log.info(
+                "listening endpoints exempted by dynamic_listeners: %s", sorted(exempt)
+            )
+        return exempt
+
+    @staticmethod
     def _endpoints_from_ss(timeout: float) -> set[_Endpoint] | None:
-        """Parse `ss -H -lntup`, returning None when ss cannot be used."""
-        result = run_command(["ss", "-H", "-lntup"], timeout=timeout)
+        """Parse `ss -H -lntupe`, returning None when ss cannot be used.
+
+        `-e` is what adds the `uid:` token `dynamic_listeners` matches on.
+        """
+        result = run_command(["ss", "-H", "-lntupe"], timeout=timeout)
         if not result.ok:
             return None
         endpoints: set[_Endpoint] = set()
@@ -354,7 +514,14 @@ class NetworkCollector(Collector):
             address = address.strip("[]")
             if "%" in address:
                 address = address.split("%", 1)[0]
-            endpoints.add(_Endpoint(proto=proto, address=address, port=port))
+            endpoints.add(
+                _Endpoint(
+                    proto=proto,
+                    address=address,
+                    port=port,
+                    uid=_uid_from_ss(fields[5:]),
+                )
+            )
         return endpoints
 
     @staticmethod
@@ -374,7 +541,14 @@ class NetworkCollector(Collector):
                     port = str(int(raw_port, 16))
                 except ValueError:
                     continue
-                endpoints.add(_Endpoint(proto=proto, address=address, port=port))
+                endpoints.add(
+                    _Endpoint(
+                        proto=proto,
+                        address=address,
+                        port=port,
+                        uid=_uid_from_proc(fields),
+                    )
+                )
         return endpoints
 
     @staticmethod

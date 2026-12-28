@@ -21,7 +21,7 @@ Inquisitor n'ouvre aucun port et ne fait tourner aucun démon réseau. Il est in
 | `fim` | daily | Hachage des fichiers de configuration critiques, inventaire setuid/setgid, permissions dangereuses, fichiers orphelins, exécutables dans les répertoires temporaires | ~18 |
 | `kernel` | fast | Modules chargés, bits de taint, sysctl de sécurité, LSM, lockdown, `ld.so.preload`, pins BPF, kprobes | ~32 |
 | `logs` | slow | Taille et inode des journaux, état de journald, sous-système d'audit, services de journalisation, permissions de `/var/log` | ~23 |
-| `network` | fast | Sockets en écoute, connexions établies, interfaces et mode promiscuous, ruleset nftables, route par défaut et MAC de la passerelle | ~21 |
+| `network` | fast | Sockets en écoute, connexions établies, interfaces et mode promiscuous, ruleset nftables, route par défaut et MAC de la passerelle | ~22 |
 | `packages` | daily | Provenance dpkg, fichiers empaquetés modifiés, binaires sans paquet, inventaire, mises à jour de sécurité en attente, dépôts | ~19 |
 | `persistence` | slow | Unités systemd et timers, unités utilisateur et linger, cron et at, init shell, hooks de boot et udev, images de boot, conteneurs privilégiés | ~24 |
 | `process` | fast | Binaires supprimés, remplacés par une mise à jour ou exécutés depuis la mémoire, exécution hors des préfixes autorisés, faux threads noyau, cwd suspect d'un processus root, traçage inattendu | ~15 |

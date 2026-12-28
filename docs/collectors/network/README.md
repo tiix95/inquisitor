@@ -21,6 +21,7 @@ Section de configuration : `[network]`.
 | `allowed_listen_ports` | (vide) | Liste des endpoints attendus. Quatre formes : `port`, `proto/port` (`tcp/22`), `low-high` et `proto/low-high` (`tcp/5900-5999`). Sans protocole, l'entrée couvre tous les protocoles ; les bornes vont de 1 à 65535, la basse ne dépassant pas la haute. Un port unique est autorisé et attendu, donc il alimente `listen_missing` tant que rien n'écoute dessus ; une plage se contente d'autoriser et n'alimente jamais `listen_missing`. Une entrée qui n'est ni un port ni une plage est écartée et nommée dans un `warning` du journal. L'option prime sur la baseline pour `listen_unexpected` et `listen_missing` dès qu'une de ses entrées est exploitable ; vide, ou entièrement fautive, c'est la baseline capturée qui sert de référence. |
 | `command_timeout` | `5` | Secondes accordées à `ss` et à `nft`. Ce collecteur tourne chaque minute avec un budget sous la seconde : il n'hérite pas du délai généreux par défaut. |
 | `dynamic_interfaces` | (vide) | Motifs glob (`fnmatch`) des noms d'interfaces que l'hôte crée et détruit de lui-même : `vnet*` pour les taps libvirt, `vif*` sous Xen, `veth*` pour des conteneurs. Un nom correspondant sort de la comparaison à la baseline, et son mode promiscuous est compté dans `promiscuous_dynamic` au lieu de `promiscuous_interfaces`. Gardez chaque motif aussi étroit que l'hôte le permet : un nom exempté est aussi un nom qu'un attaquant peut choisir. |
+| `dynamic_listeners` | (vide) | Comptes dont les sockets en écoute sortent de la comparaison. Deux formes : `uid:<numero>` et `user:<nom>`, chacune précédée facultativement d'un protocole (`udp/uid:13`, `udp/user:proxy`). Le préfixe `uid:` ou `user:` est obligatoire, pour qu'une entrée ne se lise jamais comme le `proto/port` d'`allowed_listen_ports` ; sans protocole, l'entrée couvre tous les protocoles, donc les services TCP du compte quittent aussi la comparaison. L'uid 0 est refusé : il possède l'essentiel de ce qui écoute, et c'est l'uid que porte une socket au propriétaire illisible. Une clé `proto/port` n'est exemptée que si toutes les sockets qui la portent appartiennent à un compte exempté. Une clé exemptée n'alimente ni `listen_unexpected` ni la baseline, elle répond quand même à une entrée d'`allowed_listen_ports` et reste comptée dans `listen_sockets`, `listen_wildcard` et `listen_dynamic`. Une entrée ni analysable ni résoluble est écartée et nommée dans un `warning` du journal. |
 
 ## Métriques
 
@@ -29,6 +30,7 @@ Section de configuration : `[network]`.
 | [`inquisitor_network_tool_unavailable`](inquisitor_network_tool_unavailable.md) | non | aucune | 1 quand `ss` ou `nft` est absent ou a refusé. |
 | [`inquisitor_network_listen_sockets`](inquisitor_network_listen_sockets.md) | non | aucune | Endpoints distincts en écoute, par protocole. |
 | [`inquisitor_network_listen_wildcard`](inquisitor_network_listen_wildcard.md) | non | aucune | Endpoints liés à toutes les adresses locales. |
+| [`inquisitor_network_listen_dynamic`](inquisitor_network_listen_dynamic.md) | non | aucune | Endpoints dont toutes les sockets appartiennent à un compte de `dynamic_listeners`. |
 | [`inquisitor_network_listen_unexpected`](inquisitor_network_listen_unexpected.md) | **oui** | `InquisitorUnexpectedListener` | Endpoints en écoute ni autorisés ni dans la baseline. |
 | [`inquisitor_network_listen_missing`](inquisitor_network_listen_missing.md) | non | aucune | Endpoints attendus qui n'écoutent plus. |
 | [`inquisitor_network_established_total`](inquisitor_network_established_total.md) | non | aucune | Connexions TCP établies. |
@@ -50,10 +52,20 @@ Section de configuration : `[network]`.
 
 ## Faux positifs connus
 
-- **Un port éphémère en écoute** (service lié à un port haut variable, certains
-  clients NFS ou RPC) apparaît dans `listen_unexpected` à chaque changement.
-  Listez les ports réellement attendus dans `allowed_listen_ports` : la
-  comparaison à la baseline est alors remplacée par une règle explicite.
+- **Un port haut mais stable** (service lié à un port que sa configuration fixe,
+  certains clients NFS ou RPC) apparaît dans `listen_unexpected` tant que la
+  référence l'ignore. Listez les ports réellement attendus dans
+  `allowed_listen_ports` : la comparaison à la baseline est alors remplacée par
+  une règle explicite. Cette liste suppose un numéro de port connu à l'avance.
+- **Un port éphémère qu'aucune configuration ne peut fixer** est le cas
+  qu'`allowed_listen_ports` ne sait pas couvrir : le port est tiré au hasard
+  dans la plage éphémère et change à chaque redémarrage du service, donc aucune
+  entrée ne peut le nommer. Le cas type est squid, dont le résolveur DNS interne
+  ouvre une socket UDP sur un port comme `udp/42390`. N'autorisez pas la plage
+  éphémère entière (`udp/32768-60999`) : une porte dérobée en UDP y passerait
+  inaperçue. Exemptez le propriétaire de la socket, que le noyau rapporte, avec
+  `dynamic_listeners = udp/user:proxy`. Sur Debian, squid tourne sous le compte
+  `proxy`, uid 13. Le décompte reste visible dans `listen_dynamic`.
 - **Un port par instance de service** fait monter `listen_unexpected` en
   permanence, puisque les ports occupés changent à chaque démarrage. Les
   consoles VNC d'un hyperviseur en sont le cas type : une machine virtuelle,

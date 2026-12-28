@@ -7,7 +7,7 @@
 | Labels | aucun |
 | Anomalie | **oui** |
 | Alerte | `InquisitorUnexpectedListener` (warning, for 5m) |
-| Option | `allowed_listen_ports` dans `[network]` |
+| Option | `allowed_listen_ports` et `dynamic_listeners` dans `[network]` |
 
 ## Ce qu'elle mesure
 
@@ -55,12 +55,21 @@ comptent alors ici.
 
 ## Faux positif
 
-Un port éphémère revient à chaque changement : listez les endpoints attendus
-dans `allowed_listen_ports`. Un service qui ouvre un port par instance, les
-consoles VNC d'un hyperviseur en tête, se couvre d'une seule entrée de plage,
-`tcp/5900-5999`, au lieu d'une entrée par machine. Si le nouveau port est
-légitime et stable, recapturez la référence avec
+Un port haut mais stable se liste dans `allowed_listen_ports`. Un service qui
+ouvre un port par instance, les consoles VNC d'un hyperviseur en tête, se couvre
+d'une seule entrée de plage, `tcp/5900-5999`, au lieu d'une entrée par machine.
+Si le nouveau port est légitime et stable, recapturez la référence avec
 `inquisitor baseline --collector network`.
+
+Un port éphémère qu'aucune configuration ne peut fixer ne se liste pas : il est
+tiré au hasard et change à chaque redémarrage du service, donc aucune entrée ne
+peut le nommer et autoriser toute la plage éphémère masquerait une porte dérobée
+en UDP. Exemptez le compte propriétaire de la socket avec `dynamic_listeners`,
+protocole compris : `dynamic_listeners = udp/user:proxy` pour le résolveur DNS
+interne de squid. Cette option ne remplace pas la référence, qui reste
+`allowed_listen_ports` ou la baseline : elle retire des endpoints de la
+comparaison, et leur décompte se lit dans
+[`inquisitor_network_listen_dynamic`](inquisitor_network_listen_dynamic.md).
 
 C'est la comparaison à la baseline qui reprend la main quand aucune entrée
 de l'option n'est exploitable : une option entièrement fautive ne fait donc
