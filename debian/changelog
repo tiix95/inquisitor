@@ -1,3 +1,33 @@
+inquisitor (0.12.1) unstable; urgency=medium
+
+  * The network collector reads the default route of a point to point link.
+    _default_route() demanded RTF_GATEWAY before accepting a line of
+    /proc/net/route, yet an on-link default route has no next hop at all:
+    the kernel writes "default dev ppp0 scope link" with a zeroed gateway
+    word and without that flag, so the condition rejected it and the host
+    was reported as having no default route. Seen in production behind a
+    PPP link, which logged "no default route found in /proc/net/route"
+    every minute while ip r showed the route.
+  * The warning was never the real cost. The route is None branch returns
+    immediately, so default_route_changed was not published at all on such
+    a host: route hijack detection was silently off, and because an absent
+    metric fires no alert, nothing reported the gap. Restoring the parsing
+    restores the control.
+  * A line whose destination is 00000000 is now retained with or without a
+    next hop, a line carrying RTF_GATEWAY over a zeroed gateway word being
+    treated as on-link too. The baseline value of default_route still
+    reads "interface via gateway" when there is a next hop, so the
+    baselines of ordinary hosts stay valid, and reads "interface on-link"
+    otherwise, as in "ppp0 on-link". The "default route is now" log prefix
+    is unchanged, so the documented journalctl filter keeps working.
+  * gateway_mac_changed stays unpublished when there is no gateway. A
+    point to point link has no peer to resolve through ARP, and
+    publishing a constant 0 would suggest a control that does not exist.
+    That is a limit of the link, assumed rather than hidden, not a gap in
+    the collector.
+
+ -- tiix <contact@tiix.wtf>  Mon, 28 Dec 2026 12:00:00 +0100
+
 inquisitor (0.12.0) unstable; urgency=medium
 
   * The network collector accepts dynamic_listeners, which takes the listening
