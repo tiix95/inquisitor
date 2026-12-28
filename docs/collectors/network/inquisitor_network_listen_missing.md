@@ -34,6 +34,14 @@ sockets : une entrée à port unique insatisfaite vaut 1, quel que soit le nombr
 de protocoles qu'elle couvre. Avec la baseline, ce sont bien des endpoints
 `proto/port` qui sont comptés.
 
+Une exemption `dynamic_listeners` n'alimente jamais cette série. Un endpoint
+exempté répond quand même à une entrée autorisée, donc un port unique déclaré
+dans `allowed_listen_ports` reste satisfait même si la seule socket qui l'occupe
+appartient à un compte exempté. Et comme une clé exemptée n'est pas enregistrée
+dans la baseline, elle ne peut pas non plus y manquer au run suivant : c'est
+précisément ce qui évite qu'un port éphémère revienne ici à chaque redémarrage
+du service.
+
 ## Alerte associée
 
 Aucune règle dédiée. La métrique ne porte pas le drapeau d'anomalie, le filet
