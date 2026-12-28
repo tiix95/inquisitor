@@ -106,8 +106,11 @@ _OWNER_BY_NAME = "user"
 #: IFF_PROMISC in /sys/class/net/<iface>/flags.
 _IFF_PROMISC = 0x100
 
-#: RTF_GATEWAY in /proc/net/route.
+#: RTF_GATEWAY in /proc/net/route, the destination word of a default
+#: route, and the gateway word of a route that has no next hop.
 _RTF_GATEWAY = 0x0002
+_DEFAULT_DESTINATION = "00000000"
+_NO_GATEWAY = "0.0.0.0"
 
 _HELP_TOOL = "1 when an external tool this collector relies on is missing or refused"
 _HELP_LISTEN = "Distinct endpoints in a listening state"
@@ -790,16 +793,19 @@ class NetworkCollector(Collector):
             context.log.warning("no default route found in %s", _PROC_ROUTE)
             return
         interface, gateway = route
-        changed = context.baseline.diff_value("default_route", f"{interface} via {gateway}")
+        target = f"{interface} on-link" if gateway is None else f"{interface} via {gateway}"
+        changed = context.baseline.diff_value("default_route", target)
         if changed is not None:
             if changed:
-                context.log.warning("default route is now %s via %s", interface, gateway)
+                context.log.warning("default route is now %s", target)
             yield gauge(
                 "default_route_changed",
                 1 if changed else 0,
                 help_text=_HELP_ROUTE_CHANGED,
                 anomaly=True,
             )
+        if gateway is None:
+            return
         mac = neighbours.get(gateway)
         if mac is None:
             return
@@ -824,20 +830,28 @@ class NetworkCollector(Collector):
         return table
 
     @staticmethod
-    def _default_route() -> tuple[str, str] | None:
-        """Return the interface and gateway of the default route, if any."""
+    def _default_route() -> tuple[str, str | None] | None:
+        """Return the interface and gateway of the default route, if any.
+
+        The gateway is None on a point to point link, where the route is
+        on-link and has no next hop at all: `default dev ppp0 scope link`,
+        which the kernel writes with a zeroed gateway word and without
+        RTF_GATEWAY. Demanding that flag would report such a host as
+        having no default route, which also silences default_route_changed
+        on the very interface every packet leaves by.
+        """
         for line in read_lines(_PROC_ROUTE)[1:]:
             fields = line.split()
-            if len(fields) < 4 or fields[1] != "00000000":
+            if len(fields) < 4 or fields[1] != _DEFAULT_DESTINATION:
                 continue
             try:
                 flags = int(fields[3], 16)
             except ValueError:
                 continue
-            if not flags & _RTF_GATEWAY:
-                continue
             gateway = _hex_to_ip(fields[2])
             if gateway is None:
                 continue
+            if gateway == _NO_GATEWAY or not flags & _RTF_GATEWAY:
+                return fields[0], None
             return fields[0], gateway
         return None

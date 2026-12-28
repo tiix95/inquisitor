@@ -91,6 +91,13 @@ Section de configuration : `[network]`.
 - **Un changement de passerelle côté réseau** (bascule VRRP, remplacement d'un
   routeur) déclenche `gateway_mac_changed` exactement comme une usurpation ARP.
   Seule la corrélation avec la fenêtre de changement tranche.
+- **Un hôte derrière un lien point à point** (PPP, PPPoE, un tunnel WireGuard
+  ou OpenVPN sans passerelle, un lien 4G) a une route par défaut on-link, sans
+  aucun next hop. Elle est bien comptée : `default_route_present` vaut 1 et
+  `default_route_changed` compare l'interface de sortie, sous la forme
+  `ppp0 on-link`. La seule métrique de routage que cet hôte perd est
+  `gateway_mac_changed` : sans passerelle, il n'y a pas d'entrée ARP à
+  comparer. Rien à configurer, c'est une limite du lien.
 - **`nft` absent** sur un hôte en iptables historique rend les cinq métriques
   de pare-feu muettes, avec `inquisitor_network_tool_unavailable{tool="nft"}` à
   1. Le collecteur est dégradé, pas l'hôte.

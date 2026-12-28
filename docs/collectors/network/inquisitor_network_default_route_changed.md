@@ -11,11 +11,22 @@
 
 ## Ce qu'elle mesure
 
-Vaut 1 quand la route par défaut diffère de celle de la baseline. La référence
-est stockée sous la forme `interface via passerelle` : un changement
-d'interface de sortie comme un changement d'adresse de passerelle font passer
-la métrique à 1. Rediriger la route par défaut fait transiter tout le trafic
-sortant par une machine choisie par l'attaquant.
+Vaut 1 quand la route par défaut diffère de celle de la baseline. Rediriger la
+route par défaut fait transiter tout le trafic sortant par une machine choisie
+par l'attaquant.
+
+La référence prend deux formes, selon que la route a un next hop ou non :
+
+- `interface via passerelle`, par exemple `eth0 via 192.168.1.1`, quand la
+  sortie passe par un routeur. La comparaison porte alors sur l'interface de
+  sortie et sur l'adresse de la passerelle : changer l'une ou l'autre met la
+  métrique à 1.
+- `interface on-link`, par exemple `ppp0 on-link`, quand la route n'a aucune
+  passerelle. La comparaison porte sur la seule interface de sortie, qui est
+  tout ce que le noyau donne sur un lien point à point.
+
+Passer d'une forme à l'autre met aussi la métrique à 1, puisque la chaîne
+comparée change.
 
 ## Alerte associée
 
@@ -33,9 +44,11 @@ cat /proc/net/route
 python3 -m json.tool /var/lib/inquisitor/baseline/network.json
 ```
 
-Le journal donne la nouvelle route, interface et passerelle comprises.
-`/proc/net/route` confirme l'état courant. La clé `default_route` de la
-baseline donne la valeur de référence.
+Le journal donne la nouvelle route sous l'une des deux formes :
+`default route is now eth0 via 192.168.1.1` ou
+`default route is now ppp0 on-link`. `/proc/net/route` confirme l'état
+courant. La clé `default_route` de la baseline donne la valeur de référence,
+écrite dans la même forme.
 
 ## Faux positif
 
