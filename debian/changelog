@@ -1,3 +1,53 @@
+inquisitor (0.14.0) unstable; urgency=medium
+
+  * New collector nginx, in the slow tier, shipped in its own package
+    inquisitor-nginx. It parses the tail of each access log over a sliding
+    window, in the combined format or in a JSON log_format, and counts what
+    a scan, a brute force and an exfiltration look like there: requests by
+    status class, paths matching a scan pattern, scanner User-Agents, HTTP
+    methods that should not be served, oversized and slow replies, distinct
+    clients and the volume of the busiest one. The client address is never
+    put in a label; only the volume of the top client is, so the series
+    count stays bounded whatever the traffic.
+  * It also reads each error log for what nginx says about itself, upstream
+    failures, rate limit rejections, TLS handshake errors, worker deaths and
+    requests for a script that does not exist, and the configuration files
+    for the directives that weaken the server: a version announced through
+    server_tokens, an open directory listing, a disabled access_log, a weak
+    protocol left in ssl_protocols.
+  * Volumetric findings are deliberately not flagged as anomalies. An
+    internet-facing server sees permanent scan traffic, and feeding that
+    count into inquisitor_collector_anomalies would bury every other
+    finding on the host under the background noise of the open internet.
+    Only the bounded findings carry the flag: a missing log file, an
+    announced version, an open listing, a disabled access log, a weak TLS
+    protocol. The volume is exposed as plain gauges, and the thresholds
+    live in the shipped alerting rules.
+  * nginx -t is never run. The unit sets ProtectSystem=strict and grants no
+    CAP_DAC_OVERRIDE, so /var/log is read-only for the agent, and a
+    configuration test opens every declared log file for writing: it would
+    fail for lack of privilege and report a sound configuration as broken.
+    Posture is read from the configuration text instead, which means
+    include directives are not followed and a host keeping its server
+    blocks outside config_files must say so in the option.
+  * A log busier than max_read_bytes over the window sets
+    inquisitor_nginx_window_truncated to 1 rather than under-counting in
+    silence: the gauges are then a lower bound, and the rule says so.
+  * The agent now knows a second kind of collector module, the optional
+    one, listed in OPTIONAL_COLLECTOR_MODULES. It is imported when present
+    and its absence is logged at debug level, since a host that does not
+    serve HTTP is the expected state and not a degradation. A module
+    missing from inside an optional collector still raises, so a broken
+    import can never pass for an uninstalled package.
+  * Packaging: inquisitor-nginx depends on inquisitor of the same version
+    and carries the collector module, /etc/inquisitor/conf.d/nginx.conf,
+    its alerting rules in /usr/share/inquisitor-nginx/alerts/ and its own
+    documentation. It brings no unit and no state, riding the timers and
+    the baseline of the agent. To watch nothing but nginx on a host, set
+    disabled_collectors in [main].
+
+ -- tiix <contact@tiix.wtf>  Tue, 29 Dec 2026 18:00:00 +0100
+
 inquisitor (0.13.0) unstable; urgency=medium
 
   * The process collector no longer reports the home of an administrator as
