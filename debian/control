@@ -30,3 +30,23 @@ Description: host intrusion detection agent exposing Prometheus metrics
  with "inquisitor baseline" and is never refreshed by a collection run, so a
  change made after the capture stays visible until an administrator accepts
  it.
+
+Package: inquisitor-nginx
+Architecture: all
+Depends: ${misc:Depends},
+         inquisitor (= ${binary:Version})
+Recommends: nginx
+Description: nginx collector for the Inquisitor host intrusion detection agent
+ Adds the nginx collector to Inquisitor: it parses the access and error logs
+ over a sliding window and reports what a scan, a brute force or an
+ exfiltration looks like in them, together with the configuration directives
+ that weaken the server or disable its own logging.
+ .
+ Shipped apart from the agent because a web server is not on every host. The
+ collector module and its configuration fragment are installed only where
+ nginx runs, and the agent loads the collector when it finds it; the timers,
+ the baseline and the metric writing all belong to the inquisitor package.
+ .
+ The agent only ever reads: "nginx -t" is never run, since the unit grants no
+ write access to /var/log and a configuration test opens every declared log
+ file. The posture checks are read from the configuration text instead.

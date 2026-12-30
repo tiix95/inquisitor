@@ -13,6 +13,21 @@ CONFDIR := $(DESTDIR)/etc/$(PACKAGE)
 BUILDDIR := build
 DEBFILE := dist/$(PACKAGE)_$(VERSION)_all.deb
 
+# Collectors that watch a service which is not on every host ship in their
+# own package: the module and its configuration fragment are installed only
+# where that service runs, and the agent loads them when present. One entry
+# per optional package, matching OPTIONAL_COLLECTOR_MODULES in
+# inquisitor/collectors/__init__.py.
+NGINX_PACKAGE := $(PACKAGE)-nginx
+NGINX_SHAREDIR := $(DESTDIR)$(PREFIX)/share/$(NGINX_PACKAGE)
+NGINX_DEBFILE := dist/$(NGINX_PACKAGE)_$(VERSION)_all.deb
+
+# Collector modules that belong to one of those packages, and therefore the
+# ones "make install" must leave out of the agent itself.
+OPTIONAL_COLLECTORS := nginx
+OPTIONAL_SOURCES := $(addprefix $(PACKAGE)/collectors/,$(addsuffix .py,$(OPTIONAL_COLLECTORS)))
+CORE_COLLECTORS := $(filter-out $(OPTIONAL_SOURCES),$(wildcard $(PACKAGE)/collectors/*.py))
+
 # Package registry used by push-deb. These are deliberately placeholders: the
 # real host, user and CA belong in config.mk, which is gitignored and never
 # shipped. Credentials are never set here either, curl reads them from
@@ -31,7 +46,7 @@ ifneq ($(DEB_REPO_CA),)
 CURL_OPTS += --cacert $(DEB_REPO_CA)
 endif
 
-.PHONY: help version dev run lint test check deb push-deb install clean
+.PHONY: help version dev run lint test check deb push-deb install install-nginx clean
 
 help:
 	@echo "$(PACKAGE) $(VERSION)"
@@ -41,9 +56,10 @@ help:
 	@echo "  make check    run the collectors and validate the .prom output"
 	@echo "  make lint     pylint and mypy inside a temporary venv"
 	@echo "  make test     run the test suite inside a temporary venv"
-	@echo "  make deb      build the Debian package"
-	@echo "  make push-deb upload the package to \$$DEB_REPO (see config.mk)"
-	@echo "  make install  install into DESTDIR (used by debian/rules)"
+	@echo "  make deb      build the Debian packages"
+	@echo "  make push-deb upload the packages to \$$DEB_REPO (see config.mk)"
+	@echo "  make install  install the agent into DESTDIR (used by debian/rules)"
+	@echo "  make install-nginx  install the nginx collector into DESTDIR"
 	@echo "  make clean    remove build artefacts and the venv"
 
 version:
@@ -113,14 +129,16 @@ push-deb:
 	  exit 1; }
 	$(MAKE) deb
 	@test -f $(DEBFILE) || { echo "missing $(DEBFILE)"; exit 1; }
-	@echo "uploading $(DEBFILE) to $(DEB_REPO) ($(DEB_REPO_DIST)/$(DEB_REPO_COMP))"
+	@test -f $(NGINX_DEBFILE) || { echo "missing $(NGINX_DEBFILE)"; exit 1; }
+	@echo "uploading to $(DEB_REPO) ($(DEB_REPO_DIST)/$(DEB_REPO_COMP))"
 	curl $(CURL_OPTS) --upload-file $(DEBFILE) $(DEB_REPO_URL)
-	@echo "uploaded $(PACKAGE) $(VERSION)"
+	curl $(CURL_OPTS) --upload-file $(NGINX_DEBFILE) $(DEB_REPO_URL)
+	@echo "uploaded $(PACKAGE) and $(NGINX_PACKAGE) $(VERSION)"
 
 install:
 	install -d $(PYDIR)/$(PACKAGE)/collectors
 	install -m 0644 $(PACKAGE)/*.py $(PYDIR)/$(PACKAGE)/
-	install -m 0644 $(PACKAGE)/collectors/*.py $(PYDIR)/$(PACKAGE)/collectors/
+	install -m 0644 $(CORE_COLLECTORS) $(PYDIR)/$(PACKAGE)/collectors/
 	install -d $(LIBEXEC)
 	install -m 0755 libexec/inquisitor-run $(LIBEXEC)/inquisitor-run
 	install -d $(SBINDIR)
@@ -137,8 +155,21 @@ install:
 	install -d $(SHAREDIR)/alerts
 	install -m 0644 alerts/inquisitor.rules.yml $(SHAREDIR)/alerts/inquisitor.rules.yml
 
+# The nginx package: one collector module, one configuration fragment and one
+# rules file. No unit and no state of its own, it rides the timers and the
+# baseline of the agent it depends on.
+install-nginx:
+	install -d $(PYDIR)/$(PACKAGE)/collectors
+	install -m 0644 $(PACKAGE)/collectors/nginx.py $(PYDIR)/$(PACKAGE)/collectors/nginx.py
+	install -d $(CONFDIR)/conf.d
+	install -m 0640 etc/conf.d/nginx.conf $(CONFDIR)/conf.d/nginx.conf
+	install -d $(NGINX_SHAREDIR)/alerts
+	install -m 0644 alerts/inquisitor-nginx.rules.yml \
+	    $(NGINX_SHAREDIR)/alerts/inquisitor-nginx.rules.yml
+
 clean:
-	rm -rf $(BUILDDIR) $(VENV) debian/$(PACKAGE) debian/.debhelper debian/files
+	rm -rf $(BUILDDIR) $(VENV) debian/$(PACKAGE) debian/$(PACKAGE)-nginx
+	rm -rf debian/.debhelper debian/files
 	rm -rf debian/debhelper-build-stamp debian/*.substvars debian/*.debhelper.log
 	find . -name '__pycache__' -type d -prune -exec rm -rf {} +
 	find . -name '*.pyc' -delete

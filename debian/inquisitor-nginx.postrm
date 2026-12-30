@@ -1,0 +1,28 @@
+#!/bin/sh
+set -e
+
+TEXTFILE_DIR="/var/lib/prometheus/node-exporter"
+PROM_FILE="${TEXTFILE_DIR}/inquisitor_nginx.prom"
+
+case "$1" in
+    remove|purge)
+        # The agent removes the .prom file of a collector it knows about and
+        # that was disabled. Once this package is gone the collector is not
+        # registered at all any more, so nothing would ever overwrite this
+        # file: node_exporter would keep serving its last values, and a
+        # dashboard would read a web server that no longer exists as a web
+        # server with nothing to report.
+        rm -f "${PROM_FILE}"
+        ;;
+
+    upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+        ;;
+
+    *)
+        echo "postrm called with unknown argument: $1" >&2
+        exit 1
+        ;;
+esac
+
+#DEBHELPER#
+exit 0
