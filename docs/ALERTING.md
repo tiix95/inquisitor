@@ -17,6 +17,19 @@ systemctl reload prometheus
 
 Les règles supposent que les métriques sont scrapées via le collecteur textfile de `node_exporter`, donc que le label `instance` identifie l'hôte. Rien d'autre n'est requis : aucune règle ne dépend d'un `job` ou d'un label de parc particulier.
 
+Le collecteur `nginx` a son propre fichier, livré par le paquet `inquisitor-nginx`, à installer de la même façon sur les Prometheus qui scrapent des serveurs web :
+
+```bash
+install -m 0644 /usr/share/inquisitor-nginx/alerts/inquisitor-nginx.rules.yml \
+    /etc/prometheus/rules/inquisitor-nginx.rules.yml
+promtool check rules /etc/prometheus/rules/inquisitor-nginx.rules.yml
+systemctl reload prometheus
+```
+
+Deux fichiers plutôt qu'un seul parce que le collecteur est lui-même livré à part : un hôte sans `inquisitor-nginx` ne produit jamais ces séries, et des règles qui ne peuvent pas se déclencher ne font qu'allonger la liste à relire. Les groupes s'appellent `inquisitor-nginx-posture` et `inquisitor-nginx-findings`, et la même règle de triage s'applique : la santé de l'agent d'abord.
+
+Un point propre à ce fichier : les gauges `inquisitor_nginx_*_recent` ne sont pas des compteurs. Chacune contient déjà « combien sur `event_window` », recalculé à chaque run en relisant la queue du journal, donc les expressions comparent la gauge à un seuil et n'utilisent jamais `rate()` ni `increase()`. Les seuils livrés sont calibrés pour une fenêtre d'une heure sur un serveur exposé à internet ; derrière un VPN, ils peuvent être divisés par dix.
+
 ## Santé avant constats
 
 Un fichier `.prom` est servi par `node_exporter` jusqu'à ce que quelque chose l'écrase. Un agent mort continue donc de publier ses dernières valeurs, rassurantes, indéfiniment : un Inquisitor silencieux et un hôte sain produisent exactement le même tableau de bord.
@@ -87,6 +100,38 @@ Les `for` ne sont pas arbitraires. `InquisitorDeletedBinaryRunning` attend dix m
 `InquisitorFail2banBanSurge` se lit sur `inquisitor_fail2ban_jail_bans_recent`, une **gauge sur fenêtre**, et son expression n'a donc pas d'`increase()`. La fenêtre est calculée par l'agent, de largeur `ban_window`, parce que l'historique des bannissements est purgé par le `dbpurgeage` de fail2ban : un total lu dans la base décroîtrait à chaque purge et Prometheus lirait cette décroissance comme une remise à zéro de compteur. La règle est en `info`, fail2ban qui bannit faisant son travail ; le signal est la forme du pic, plusieurs jails et plusieurs réseaux source à la fois.
 
 Ce qu'**aucune** règle ne couvre : un serveur vivant qui ne répond plus. L'état vient de la base de bannissements et de systemd, jamais de la socket de contrôle, pour ne pas accorder `CAP_DAC_OVERRIDE` à l'agent — la [fiche du collecteur](collectors/fail2ban/README.md) détaille ce choix. Le faisceau à lire à la main est un `inquisitor_fail2ban_database_age_seconds` élevé sur un hôte exposé, avec `inquisitor_fail2ban_jail_bans_recent` à zéro et `inquisitor_fail2ban_server_running` à 1.
+
+### Groupes `inquisitor-nginx-posture` et `inquisitor-nginx-findings`
+
+Fichier séparé, `inquisitor-nginx.rules.yml`, livré par le paquet `inquisitor-nginx`. Le premier groupe porte sur ce que l'agent peut encore voir et sur la façon dont le serveur est réglé, le second sur ce que les clients lui ont fait.
+
+| Alerte | Sévérité | Métrique déclenchante | `for` | Fiche |
+|---|---|---|---|---|
+| `InquisitorNginxLogMissing` | critical | `inquisitor_nginx_log_missing > 0` | 15m | [`nginx_log_missing`](collectors/nginx/inquisitor_nginx_log_missing.md) |
+| `InquisitorNginxWorkerCrash` | critical | `inquisitor_nginx_worker_crashes_recent > 0` | — | [`nginx_worker_crashes_recent`](collectors/nginx/inquisitor_nginx_worker_crashes_recent.md) |
+| `InquisitorNginxAccessLoggingDisabled` | warning | `inquisitor_nginx_access_log_disabled > 0` | 1h | [`nginx_access_log_disabled`](collectors/nginx/inquisitor_nginx_access_log_disabled.md) |
+| `InquisitorNginxServiceInactive` | warning | `inquisitor_nginx_service_active == 0` avec `inquisitor_nginx_installed == 1` | 10m | [`nginx_service_active`](collectors/nginx/inquisitor_nginx_service_active.md) |
+| `InquisitorNginxDirectoryListing` | warning | `inquisitor_nginx_autoindex_directives > 0` | 1h | [`nginx_autoindex_directives`](collectors/nginx/inquisitor_nginx_autoindex_directives.md) |
+| `InquisitorNginxWeakTlsProtocol` | warning | `inquisitor_nginx_weak_tls_protocols > 0` | 1h | [`nginx_weak_tls_protocols`](collectors/nginx/inquisitor_nginx_weak_tls_protocols.md) |
+| `InquisitorNginxLogFormatUnreadable` | warning | Plus d'un cinquième des lignes en `inquisitor_nginx_parse_failures_recent` | 30m | [`nginx_parse_failures_recent`](collectors/nginx/inquisitor_nginx_parse_failures_recent.md) |
+| `InquisitorNginxScannerUserAgent` | warning | `inquisitor_nginx_suspicious_agents_recent > 0` | 5m | [`nginx_suspicious_agents_recent`](collectors/nginx/inquisitor_nginx_suspicious_agents_recent.md) |
+| `InquisitorNginxSuspiciousMethod` | warning | `inquisitor_nginx_suspicious_methods_recent > 0` | 5m | [`nginx_suspicious_methods_recent`](collectors/nginx/inquisitor_nginx_suspicious_methods_recent.md) |
+| `InquisitorNginxPathScan` | warning | `inquisitor_nginx_suspicious_paths_recent > 50` | 10m | [`nginx_suspicious_paths_recent`](collectors/nginx/inquisitor_nginx_suspicious_paths_recent.md) |
+| `InquisitorNginxNotFoundFlood` | warning | `not_found_recent / requests_recent > 0.5` au-delà de 100 requêtes | 15m | [`nginx_not_found_recent`](collectors/nginx/inquisitor_nginx_not_found_recent.md) |
+| `InquisitorNginxServerErrors` | warning | `inquisitor_nginx_server_errors_recent > 25` | 15m | [`nginx_server_errors_recent`](collectors/nginx/inquisitor_nginx_server_errors_recent.md) |
+| `InquisitorNginxUpstreamFailures` | warning | `inquisitor_nginx_upstream_failures_recent > 10` | 15m | [`nginx_upstream_failures_recent`](collectors/nginx/inquisitor_nginx_upstream_failures_recent.md) |
+| `InquisitorNginxVersionExposed` | info | `inquisitor_nginx_server_tokens_on > 0` | 6h | [`nginx_server_tokens_on`](collectors/nginx/inquisitor_nginx_server_tokens_on.md) |
+| `InquisitorNginxWindowTruncated` | info | `inquisitor_nginx_window_truncated > 0` | 30m | [`nginx_window_truncated`](collectors/nginx/inquisitor_nginx_window_truncated.md) |
+| `InquisitorNginxSingleClientDominates` | info | `top_client_requests_recent / requests_recent > 0.8` au-delà de 200 requêtes | 15m | [`nginx_top_client_requests_recent`](collectors/nginx/inquisitor_nginx_top_client_requests_recent.md) |
+| `InquisitorNginxLargeResponses` | info | `inquisitor_nginx_large_responses_recent > 10` | 15m | [`nginx_large_responses_recent`](collectors/nginx/inquisitor_nginx_large_responses_recent.md) |
+| `InquisitorNginxTlsErrors` | info | `inquisitor_nginx_tls_errors_recent > 50` | 15m | [`nginx_tls_errors_recent`](collectors/nginx/inquisitor_nginx_tls_errors_recent.md) |
+| `InquisitorNginxRateLimitSaturated` | info | `inquisitor_nginx_limit_req_recent > 100` | 15m | [`nginx_limit_req_recent`](collectors/nginx/inquisitor_nginx_limit_req_recent.md) |
+
+Ces règles ont une raison d'être particulière : **le filet `InquisitorAnomalyReported` ne les couvre pas**. Les constats volumétriques du collecteur `nginx` ne portent délibérément pas le drapeau d'anomalie, un serveur exposé voyant du scan en permanence, donc sans ce fichier de règles un scan en cours ne déclenche strictement rien. C'est l'inverse du reste de l'agent, où une règle dédiée ne fait qu'affiner la sévérité d'un constat déjà vu par le filet. Les cinq constats bornés — journal disparu, version annoncée, listing ouvert, `access_log off`, protocole faible — restent eux dans le filet.
+
+Les seuils sont calibrés pour un serveur exposé à internet et une fenêtre d'une heure. Derrière un VPN, où le bruit de fond n'existe pas, divisez-les par dix. Et si `event_window` change, c'est la valeur du label `window` qui change : les seuils ne veulent alors plus dire la même chose.
+
+Deux règles ne parlent pas de l'hôte mais de l'agent, comme `InquisitorFail2banDatabaseUnreadable` ailleurs dans ce fichier. `InquisitorNginxLogFormatUnreadable` dit que le `log_format` du serveur n'est ni `combined` ni du JSON : les comptes sont alors faux et un serveur très sollicité ressemble à un serveur que personne ne visite. `InquisitorNginxWindowTruncated` dit que la queue lue n'a pas atteint le début de la fenêtre : les comptes sont un minorant, et un seuil franchi pour de bon peut rester sous la barre.
 
 ## Trouver l'origine d'un constat
 

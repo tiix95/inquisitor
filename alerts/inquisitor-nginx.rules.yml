@@ -1,0 +1,276 @@
+# Prometheus alerting rules for the Inquisitor nginx collector.
+#
+# A separate file because the collector ships in a separate package: a host
+# without inquisitor-nginx never produces these series, and loading rules
+# that can never fire only makes the rule list harder to read.
+#
+# Install as /etc/prometheus/rules/inquisitor-nginx.rules.yml and reload
+# Prometheus. A copy ships in /usr/share/inquisitor-nginx/alerts/.
+#
+# Two things to keep in mind when reading the expressions below.
+#
+# The _recent gauges are not counters. Each one already holds "how many over
+# event_window", recomputed from the log at every run, so the rule compares
+# the gauge to a threshold and never wraps it in rate() or increase(). The
+# window is carried in the "window" label: a threshold tuned for 1h means
+# something else entirely once event_window is changed.
+#
+# The thresholds here are the ones that make sense on a server exposed to the
+# open internet, where scan traffic is permanent background noise. An
+# internal server behind a VPN sees none of it, and every volumetric
+# threshold below can safely be divided by ten there.
+
+groups:
+  - name: inquisitor-nginx-posture
+    rules:
+      # The blinding first: everything else in this file is read from a log,
+      # so a log that stopped existing invalidates the whole group.
+      - alert: InquisitorNginxLogMissing
+        expr: inquisitor_nginx_log_missing > 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} nginx log file(s) missing on {{ $labels.instance }}"
+          description: >-
+            A log file named in access_logs or error_logs resolves to nothing
+            on disk. Either nginx was reconfigured, or someone removed the
+            record of what it served. Every nginx finding on this host is
+            silent until it comes back.
+
+      - alert: InquisitorNginxAccessLoggingDisabled
+        expr: inquisitor_nginx_access_log_disabled > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "nginx access logging is turned off on {{ $labels.instance }}"
+          description: >-
+            {{ $value }} access_log off directive(s) in the configuration. A
+            server block that logs nothing cannot be audited afterwards, and
+            the request counts of this collector stop at its door.
+
+      - alert: InquisitorNginxServiceInactive
+        expr: >-
+          inquisitor_nginx_service_active == 0
+            and on(instance) inquisitor_nginx_installed == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "nginx is installed but not running on {{ $labels.instance }}"
+          description: >-
+            The unit {{ $labels.unit }} is not active while the configuration
+            and the logs are still in place. Expected on a host being
+            decommissioned, worth a look anywhere else.
+
+      - alert: InquisitorNginxDirectoryListing
+        expr: inquisitor_nginx_autoindex_directives > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "nginx serves a directory listing on {{ $labels.instance }}"
+          description: >-
+            {{ $value }} autoindex on directive(s). An open listing hands an
+            attacker the inventory of the document root, including the files
+            no link points to.
+
+      - alert: InquisitorNginxWeakTlsProtocol
+        expr: inquisitor_nginx_weak_tls_protocols > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "nginx accepts {{ $value }} weak TLS protocol(s) on {{ $labels.instance }}"
+          description: >-
+            An ssl_protocols directive still lists a protocol from
+            weak_tls_protocols. The names are in the journal of the slow tier.
+
+      - alert: InquisitorNginxVersionExposed
+        expr: inquisitor_nginx_server_tokens_on > 0
+        for: 6h
+        labels:
+          severity: info
+        annotations:
+          summary: "nginx announces its exact version on {{ $labels.instance }}"
+          description: >-
+            No server_tokens off directive was found, so the Server header and
+            the error pages carry the exact version. Not a vulnerability by
+            itself: it saves an attacker the work of deciding which exploit to
+            try.
+
+      # The collector cannot parse what it was not taught to read. Left
+      # unnoticed, this looks exactly like a server that nothing ever hits.
+      - alert: InquisitorNginxLogFormatUnreadable
+        expr: >-
+          inquisitor_nginx_parse_failures_recent
+            / clamp_min(
+                inquisitor_nginx_requests_recent
+                  + inquisitor_nginx_parse_failures_recent, 1) > 0.2
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "nginx log {{ $labels.log }} does not parse on {{ $labels.instance }}"
+          description: >-
+            More than a fifth of the lines are unreadable. The collector knows
+            the combined format and a JSON log_format; a custom log_format
+            needs one of those two, or every count on this log is wrong.
+
+      - alert: InquisitorNginxWindowTruncated
+        expr: inquisitor_nginx_window_truncated > 0
+        for: 30m
+        labels:
+          severity: info
+        annotations:
+          summary: "nginx log {{ $labels.log }} is busier than the agent reads"
+          description: >-
+            The tail read stopped before the start of the window, so every
+            count on this log is a lower bound. Raise max_read_bytes, or
+            shorten event_window.
+
+  - name: inquisitor-nginx-findings
+    rules:
+      # A named scanner is not a threshold question: nothing legitimate
+      # announces itself as sqlmap or nikto.
+      - alert: InquisitorNginxScannerUserAgent
+        expr: inquisitor_nginx_suspicious_agents_recent > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} request(s) from a scanning tool on {{ $labels.log }}"
+          description: >-
+            A User-Agent from suspicious_agents hit {{ $labels.instance }}.
+            The tool name is in the journal of the slow tier. Check whether
+            fail2ban banned the source.
+
+      - alert: InquisitorNginxSuspiciousMethod
+        expr: inquisitor_nginx_suspicious_methods_recent > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} request(s) using a method that is not served"
+          description: >-
+            TRACE, TRACK, CONNECT or PROPFIND reached {{ $labels.log }} on
+            {{ $labels.instance }}. Either a probe, or a proxy being used as
+            an open relay.
+
+      - alert: InquisitorNginxPathScan
+        expr: inquisitor_nginx_suspicious_paths_recent > 50
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} scan requests on {{ $labels.log }}"
+          description: >-
+            Requests matching suspicious_paths over the window on
+            {{ $labels.instance }}: secrets, management endpoints or an escape
+            out of the document root. A handful an hour is internet
+            background noise; this is somebody working.
+
+      - alert: InquisitorNginxNotFoundFlood
+        expr: >-
+          inquisitor_nginx_not_found_recent
+            / clamp_min(inquisitor_nginx_requests_recent, 1) > 0.5
+          and inquisitor_nginx_requests_recent > 100
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "half of what {{ $labels.log }} serves is a 404"
+          description: >-
+            Over {{ $labels.instance }}, most requests hit nothing. That is
+            what walking a wordlist looks like. A broken deployment that
+            removed the document root produces the same shape.
+
+      - alert: InquisitorNginxSingleClientDominates
+        expr: >-
+          inquisitor_nginx_top_client_requests_recent
+            / clamp_min(inquisitor_nginx_requests_recent, 1) > 0.8
+          and inquisitor_nginx_requests_recent > 200
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "one client sends most of the traffic of {{ $labels.log }}"
+          description: >-
+            A single address accounts for over 80% of the requests on
+            {{ $labels.instance }}. Scraping, a brute force, or a monitoring
+            probe that nobody declared.
+
+      # Exfiltration shows up as a reply, not as a request.
+      - alert: InquisitorNginxLargeResponses
+        expr: inquisitor_nginx_large_responses_recent > 10
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $value }} oversized replies served by {{ $labels.log }}"
+          description: >-
+            Replies above large_response_bytes on {{ $labels.instance }}.
+            Normal where the server distributes archives or media, worth
+            explaining anywhere else.
+
+      - alert: InquisitorNginxWorkerCrash
+        expr: inquisitor_nginx_worker_crashes_recent > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} nginx worker(s) died on a signal"
+          description: >-
+            A worker on {{ $labels.instance }} exited on a signal rather than
+            on request. A repeated crash under traffic is how a memory
+            corruption bug announces itself, and the request that caused it is
+            in the access log at the same timestamp.
+
+      - alert: InquisitorNginxServerErrors
+        expr: inquisitor_nginx_server_errors_recent > 25
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} 5xx replies served by {{ $labels.log }}"
+          description: >-
+            The server is failing on {{ $labels.instance }}. Read it next to
+            upstream_failures_recent: the cause is usually behind nginx, not
+            in it.
+
+      - alert: InquisitorNginxUpstreamFailures
+        expr: inquisitor_nginx_upstream_failures_recent > 10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} upstream failure(s) on {{ $labels.log }}"
+          description: >-
+            Timeouts, refused connections or dead upstreams reported by nginx
+            on {{ $labels.instance }}. The application behind it is down,
+            saturated, or being attacked through nginx.
+
+      - alert: InquisitorNginxTlsErrors
+        expr: inquisitor_nginx_tls_errors_recent > 50
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $value }} TLS error(s) on {{ $labels.log }}"
+          description: >-
+            Handshake and certificate failures on {{ $labels.instance }}. A
+            steady trickle is old clients and plain HTTP sent to the TLS port;
+            a sudden burst is a scanner enumerating cipher suites, or a
+            certificate that just expired.
+
+      - alert: InquisitorNginxRateLimitSaturated
+        expr: inquisitor_nginx_limit_req_recent > 100
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "limit_req rejected {{ $value }} requests on {{ $labels.log }}"
+          description: >-
+            The rate limit is doing its job on {{ $labels.instance }}, which
+            means something is pushing against it. Read it next to
+            top_client_requests_recent to tell a flood from a client loop.

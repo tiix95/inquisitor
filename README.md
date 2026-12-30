@@ -12,7 +12,7 @@ Inquisitor n'ouvre aucun port et ne fait tourner aucun démon réseau. Il est in
 - Toutes les métriques sont préfixées `inquisitor_`. Le préfixe est garanti par construction : un collecteur ne l'écrit jamais lui-même.
 - Écriture atomique : chaque `.prom` est écrit dans un fichier temporaire du même répertoire puis renommé, de sorte qu'un scrape concurrent voit l'ancien fichier ou le nouveau, jamais un fichier partiel.
 
-## Les 9 collecteurs
+## Les 10 collecteurs
 
 | Collecteur | Tier | Ce qu'il surveille | Métriques (ordre de grandeur) |
 |---|---|---|---|
@@ -22,9 +22,12 @@ Inquisitor n'ouvre aucun port et ne fait tourner aucun démon réseau. Il est in
 | `kernel` | fast | Modules chargés, bits de taint, sysctl de sécurité, LSM, lockdown, `ld.so.preload`, pins BPF, kprobes | ~32 |
 | `logs` | slow | Taille et inode des journaux, état de journald, sous-système d'audit, services de journalisation, permissions de `/var/log` | ~23 |
 | `network` | fast | Sockets en écoute, connexions établies, interfaces et mode promiscuous, ruleset nftables, route par défaut et MAC de la passerelle | ~22 |
+| `nginx` | slow | Journaux d'accès et d'erreur sur une fenêtre glissante : classes de statut, chemins et User-Agent de scan, méthodes interdites, réponses hors gabarit, clients distincts, échecs d'upstream, erreurs TLS, et posture de la configuration (`server_tokens`, `autoindex`, `access_log off`, `ssl_protocols`) | ~30 |
 | `packages` | daily | Provenance dpkg, fichiers empaquetés modifiés, binaires sans paquet, inventaire, mises à jour de sécurité en attente, dépôts | ~19 |
 | `persistence` | slow | Unités systemd et timers, unités utilisateur et linger, cron et at, init shell, hooks de boot et udev, images de boot, conteneurs privilégiés | ~24 |
 | `process` | fast | Binaires supprimés, remplacés par une mise à jour ou exécutés depuis la mémoire, exécution hors des préfixes autorisés, faux threads noyau, cwd suspect d'un processus root, traçage inattendu | ~16 |
+
+Neuf de ces collecteurs sont l'agent lui-même. `nginx` est livré à part, dans le paquet `inquisitor-nginx` : un serveur web n'est pas sur tous les hôtes, et un collecteur qui surveille un service absent n'a rien à faire sur la machine. Le module et son fragment de configuration ne sont installés que là où nginx tourne, et l'agent charge le collecteur quand il le trouve. Voir [Installation](#installation).
 
 La documentation détaillée est organisée comme l'agent : un répertoire par collecteur dans [docs/collectors/](docs/collectors/), et dans chaque répertoire une fiche par métrique, nommée du nom complet de la métrique. Chaque fiche dit ce que la métrique mesure, quelle alerte la couvre, quelles commandes lancer pour trouver la source du constat et quel faux positif régler. Le point d'entrée est [docs/README.md](docs/README.md).
 
@@ -36,7 +39,7 @@ La documentation détaillée est organisée comme l'agent : un répertoire par c
 | `slow` | `inquisitor-slow.timer` | 5 minutes (`OnUnitActiveSec=5min`, démarrage à `OnBootSec=3min`) |
 | `daily` | `inquisitor-daily.timer` | quotidien (`OnCalendar=daily`, `Persistent=true`) |
 
-Le découpage suit le coût du collecteur, pas l'importance du signal. `kernel`, `network` et `process` lisent `/proc` et `/sys` ou interrogent le noyau : le run tient sous la seconde, donc il peut tourner chaque minute. `accounts`, `fail2ban`, `logs` et `persistence` lancent des commandes externes (`getent`, `journalctl`, `systemctl`, `fail2ban-client`) et hachent quelques centaines de fichiers : cinq minutes suffisent. `fim` et `packages` parcourent le système de fichiers et lancent `dpkg -V`, ce qui se compte en minutes de lecture disque : une fois par jour.
+Le découpage suit le coût du collecteur, pas l'importance du signal. `kernel`, `network` et `process` lisent `/proc` et `/sys` ou interrogent le noyau : le run tient sous la seconde, donc il peut tourner chaque minute. `accounts`, `fail2ban`, `logs`, `nginx` et `persistence` lancent des commandes externes (`getent`, `journalctl`, `systemctl`) et lisent quelques centaines de fichiers ou la queue d'un journal : cinq minutes suffisent. `fim` et `packages` parcourent le système de fichiers et lancent `dpkg -V`, ce qui se compte en minutes de lecture disque : une fois par jour.
 
 Les trois tiers partagent la même unité modèle, `inquisitor@.service`, instanciée par le nom du tier (`inquisitor@fast.service`).
 
@@ -62,13 +65,23 @@ make deb
 dpkg -i dist/inquisitor_<version>_all.deb
 ```
 
-Dépendances déclarées par le paquet :
+`make deb` produit deux paquets. `inquisitor` est l'agent, à installer partout. `inquisitor-nginx` ajoute le collecteur `nginx`, à installer sur les seuls hôtes qui servent du HTTP :
 
-| Niveau | Paquets |
-|---|---|
-| `Depends` | `python3` (>= 3.11), `systemd` |
-| `Recommends` | `prometheus-node-exporter`, `iproute2`, `nftables` |
-| `Suggests` | `auditd`, `fail2ban` |
+```bash
+dpkg -i dist/inquisitor-nginx_<version>_all.deb
+```
+
+Dépendances déclarées par les paquets :
+
+| Paquet | Niveau | Paquets |
+|---|---|---|
+| `inquisitor` | `Depends` | `python3` (>= 3.11), `systemd` |
+| `inquisitor` | `Recommends` | `prometheus-node-exporter`, `iproute2`, `nftables` |
+| `inquisitor` | `Suggests` | `auditd`, `fail2ban` |
+| `inquisitor-nginx` | `Depends` | `inquisitor` (= même version) |
+| `inquisitor-nginx` | `Recommends` | `nginx` |
+
+`inquisitor-nginx` n'apporte ni unité ni état : il réutilise les timers et la baseline de l'agent. Il pose le module du collecteur, `/etc/inquisitor/conf.d/nginx.conf`, ses règles d'alerting dans `/usr/share/inquisitor-nginx/alerts/` et sa documentation. Pour ne surveiller que nginx sur un hôte, désactivez les autres collecteurs avec `disabled_collectors` dans `[main]`.
 
 Le postinst :
 
@@ -80,7 +93,7 @@ Le postinst :
 
 ## Configuration
 
-Le fichier principal est `/etc/inquisitor/inquisitor.conf`, complété par les fragments `/etc/inquisitor/conf.d/*.conf` lus après lui, dans l'ordre alphabétique, et qui l'emportent.
+Le fichier principal est `/etc/inquisitor/inquisitor.conf`, complété par les fragments `/etc/inquisitor/conf.d/*.conf` lus après lui, dans l'ordre alphabétique, et qui l'emportent. C'est là que vivent les collecteurs livrés séparément : `inquisitor-nginx` pose `/etc/inquisitor/conf.d/nginx.conf`, et le fichier principal ne porte donc aucune section `[nginx]`.
 
 Inquisitor fonctionne sans aucun fichier de configuration : **chaque option a un défaut déclaré dans le code**, à côté du collecteur qui l'utilise (attribut `defaults` de la classe, documenté dans le docstring du module). Le fichier ne sert qu'à surcharger ce qui diffère sur cet hôte. Les listes sont séparées par des virgules ou des retours à la ligne.
 
@@ -172,6 +185,8 @@ inquisitor_baseline_present{collector="network",tier="fast"} 0
 
 Un jeu de règles Prometheus est livré dans `/usr/share/inquisitor/alerts/inquisitor.rules.yml`, à copier dans `/etc/prometheus/rules/`. Leur exploitation, les seuils, la règle de péremption par tier et les requêtes de tableau de bord sont décrits dans [docs/ALERTING.md](docs/ALERTING.md).
 
+Les règles du collecteur `nginx` sont dans un fichier séparé, `/usr/share/inquisitor-nginx/alerts/inquisitor-nginx.rules.yml`, livré par le paquet `inquisitor-nginx` : un hôte sans ce paquet ne produit jamais ces séries, et charger des règles qui ne peuvent pas se déclencher ne fait qu'allonger la liste.
+
 ## Développement
 
 | Cible | Effet |
@@ -220,4 +235,7 @@ Le projet n'a **aucune dépendance hors bibliothèque standard Python**. C'est u
 - **`fail2ban` est muet par défaut sur un fail2ban mort.** `fail2ban_expected` vaut `false`, parce que la plupart des hôtes ne font pas tourner fail2ban et qu'un contrôle qui alerte partout est un contrôle que tout le monde ignore. Conséquence : tant que l'option n'est pas passée à `true` dans la section `[fail2ban]`, un service arrêté ou un serveur mort ne remonte aucune anomalie et reste indiscernable d'un hôte où fail2ban n'a jamais été installé. Activez-la sur les hôtes où fail2ban fait partie de la défense. Dans le même esprit, `inquisitor_fail2ban_jails_missing` ne porte pas de drapeau d'anomalie : une jail disparue demande une règle d'alerting explicite.
 - **`fail2ban` ne détecte pas un serveur vivant qui ne répond plus.** L'état est lu dans la base de bannissements et dans systemd, jamais sur le socket de contrôle : celui-ci tourne en mode 0700 sous un compte dédié depuis fail2ban 1.x, et s'y connecter exigerait d'accorder `CAP_DAC_OVERRIDE` à tout l'agent, c'est-à-dire le droit d'écrire sur n'importe quel fichier de l'hôte, pour un collecteur optionnel. `service_active` et `server_running` attrapent un serveur mort, pas un serveur bloqué, et les compteurs d'échecs par filtre n'ont jamais existé ailleurs que dans la mémoire du serveur.
 - **`process` compte l'exécution depuis `/var/tmp` comme une anomalie, Ansible y pousse ses modules.** Quand un `become` vise un compte non privilégié, Ansible n'utilise pas son `remote_tmp` par défaut et dépose sa charge utile sous `/var/tmp`, d'où un `inquisitor_process_exe_in_temp` non nul en permanence. Pointez `remote_tmp` hors des `temp_dirs` ; à défaut seulement, exemptez le motif via `temp_exec_allowed` dans la section `[process]`, qui bascule ces processus dans `inquisitor_process_exe_in_temp_allowed`, sans drapeau d'anomalie mais toujours comptés.
-- **Changer `auth_window` (`accounts`) ou `event_window` (`logs`) déplace la valeur du label `window`** porté par les métriques `*_recent`. Toute requête ou règle qui filtre sur ce label doit être mise à jour en même temps ; gardez la valeur alignée entre les hôtes d'un même parc.
+- **`nginx` ne lance jamais `nginx -t`.** L'unité pose `ProtectSystem=strict` et n'accorde pas `CAP_DAC_OVERRIDE` : `/var/log` est en lecture seule pour l'agent, et un test de configuration ouvre en écriture chacun des journaux déclarés. Il échouerait faute de privilège et signalerait une configuration saine comme cassée. La posture est donc lue dans le texte de la configuration, ce qui a une conséquence : les directives `include` ne sont pas suivies. Un hôte qui range ses `server` ailleurs que dans `nginx.conf`, `conf.d/*.conf` et `sites-enabled/*` doit étendre `config_files`, sinon `server_tokens_on` et `autoindex_directives` décrivent une configuration qu'ils n'ont jamais lue.
+- **`nginx` ne marque pas les constats volumétriques comme des anomalies.** Un serveur exposé à internet voit du scan en permanence, et verser ce compte dans `inquisitor_collector_anomalies` enterrerait tous les autres constats de l'hôte sous le bruit de fond. Seuls les constats bornés portent le drapeau : journal disparu, version annoncée, listing ouvert, `access_log off`, protocole TLS faible. Le volume reste exposé en gauges, et ce sont les règles d'alerting livrées qui portent les seuils — donc un scan ne déclenche rien tant que ces règles ne sont pas chargées.
+- **`nginx` ne comprend que deux formats de journal**, `combined` et un `log_format` JSON. Un format maison fait monter `inquisitor_nginx_parse_failures_recent` au lieu de produire des comptes faux en silence, mais il n'est pas parsé pour autant. De même, un journal plus bavard que `max_read_bytes` sur la fenêtre met `inquisitor_nginx_window_truncated` à 1 : les comptes sont alors un minorant.
+- **Changer `auth_window` (`accounts`) ou `event_window` (`logs`, `nginx`) déplace la valeur du label `window`** porté par les métriques `*_recent`. Toute requête ou règle qui filtre sur ce label doit être mise à jour en même temps ; gardez la valeur alignée entre les hôtes d'un même parc. Les seuils des règles `inquisitor-nginx` sont calibrés pour une heure.
