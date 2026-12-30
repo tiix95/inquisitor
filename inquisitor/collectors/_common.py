@@ -8,7 +8,8 @@ than one probe, so the rule they encode is written down once.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable
+from re import compile as re_compile
+from typing import Iterable, Sequence
 
 from ..baseline import SetDiff
 from ..config import parse_list
@@ -19,6 +20,9 @@ from ..util import file_mtime, file_size, is_regular_file, sha256_file
 #: Above this size a file is tracked by size and mtime instead of by hash,
 #: so a collector never reads a kernel image to the last byte.
 DEFAULT_MAX_HASH_BYTES = 4 * 1024 * 1024
+
+#: A sliding window, as a plain `<digits><unit>` systemd time span.
+WINDOW_RE = re_compile(r"^[0-9]+(?:s|m|h|d|w)$")
 
 #: How many offending entries a collector names in the journal per finding.
 MAX_LOGGED_ENTRIES = 20
@@ -43,6 +47,26 @@ def sudo_groups(context: Context) -> tuple[str, ...]:
     """
     raw = context.config.raw(ACCOUNTS_SECTION, "sudo_groups")
     return parse_list(DEFAULT_SUDO_GROUPS if raw is None else raw)
+
+
+def normalize_window(raw: str, fallback: str) -> str:
+    """Return a safe systemd time span, falling back on a bad value.
+
+    The window reaches both a command line and a label value, so anything
+    that is not a plain `<digits><unit>` span is refused.
+    """
+    value = raw.strip().lower()
+    return value if WINDOW_RE.match(value) else fallback
+
+
+def count_matches(lines: Iterable[str], patterns: Sequence[str]) -> int:
+    """Count the lines containing at least one of the patterns.
+
+    Matching is a plain substring test, with no case folding: the caller
+    owns the case of both sides, which keeps a pattern list readable as the
+    administrator typed it.
+    """
+    return sum(1 for line in lines if any(pattern in line for pattern in patterns))
 
 
 def diff_metrics(

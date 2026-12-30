@@ -33,11 +33,12 @@ from os import walk
 from pathlib import Path
 from re import compile as re_compile
 from stat import S_ISLNK
-from typing import ClassVar, Iterable, Iterator, Mapping, Sequence
+from typing import ClassVar, Iterator, Mapping, Sequence
 
 from ..metrics import Metric, gauge
 from ..registry import Collector, Context, Tier, register
 from ..util import file_inode, file_size, is_directory, run_command
+from ._common import count_matches, normalize_window
 
 # Only the login accounting files are watched by default: they exist on every
 # Debian host and are the first thing an intruder trims. The rsyslog files
@@ -57,7 +58,6 @@ _OOM_PATTERNS = ("out of memory", "oom-killer", "oom_reaper", "oom killer")
 _OOPS_PATTERNS = ("oops", "kernel panic", "bug:", "call trace")
 _DENIAL_PATTERNS = ('apparmor="denied"', "avc: denied", "avc:  denied")
 
-_WINDOW_RE = re_compile(r"^[0-9]+(?:s|m|h|d|w)$")
 _SIZE_RE = re_compile(r"([0-9]+(?:[.,][0-9]+)?)\s*([kmgtp]?)i?b?\b")
 _SIZE_UNITS: Mapping[str, int] = {
     "": 1,
@@ -95,16 +95,6 @@ _HELP_WORLD_WRITABLE = "Files under the log directory writable by everyone"
 
 
 
-def _normalize_window(raw: str, fallback: str) -> str:
-    """Return a safe systemd time span, falling back on a bad value.
-
-    The window reaches both a command line and a label value, so anything
-    that is not a plain `<digits><unit>` span is refused.
-    """
-    value = raw.strip().lower()
-    return value if _WINDOW_RE.match(value) else fallback
-
-
 def _parse_size(text: str) -> int | None:
     """Parse the human readable size printed by journalctl --disk-usage."""
     match = _SIZE_RE.search(text.lower())
@@ -114,12 +104,6 @@ def _parse_size(text: str) -> int | None:
         return int(float(match.group(1).replace(",", ".")) * _SIZE_UNITS[match.group(2)])
     except (KeyError, ValueError):
         return None
-
-
-def _count_matches(lines: Iterable[str], patterns: Sequence[str]) -> int:
-    """Count the lines containing at least one of the patterns."""
-    return sum(1 for line in lines if any(pattern in line for pattern in patterns))
-
 
 
 def _count_journal_files(directory: Path) -> int:
@@ -288,7 +272,7 @@ class LogsCollector(Collector):
 
     def _journal_events(self, context: Context) -> Iterator[Metric]:
         """Count clearing and kernel events over the sliding window."""
-        window = _normalize_window(context.option("event_window"), _DEFAULT_WINDOW)
+        window = normalize_window(context.option("event_window"), _DEFAULT_WINDOW)
         labels = {"window": window}
         system = run_command(
             ["journalctl", f"--since=-{window}", "--no-pager", "-o", "cat"],
@@ -298,7 +282,7 @@ class LogsCollector(Collector):
             lines = [line.lower() for line in system.lines()]
             yield gauge(
                 "journal_vacuum_recent",
-                _count_matches(lines, _VACUUM_PATTERNS),
+                count_matches(lines, _VACUUM_PATTERNS),
                 labels=labels,
                 help_text=_HELP_VACUUM,
             )
@@ -324,26 +308,26 @@ class LogsCollector(Collector):
         lines = [line.lower() for line in result.lines()]
         yield gauge(
             "kernel_segfaults_recent",
-            _count_matches(lines, _SEGFAULT_PATTERNS),
+            count_matches(lines, _SEGFAULT_PATTERNS),
             labels=labels,
             help_text=_HELP_SEGFAULTS,
         )
         yield gauge(
             "kernel_oom_recent",
-            _count_matches(lines, _OOM_PATTERNS),
+            count_matches(lines, _OOM_PATTERNS),
             labels=labels,
             help_text=_HELP_OOM,
         )
         yield gauge(
             "kernel_oops_recent",
-            _count_matches(lines, _OOPS_PATTERNS),
+            count_matches(lines, _OOPS_PATTERNS),
             labels=labels,
             help_text=_HELP_OOPS,
             anomaly=True,
         )
         yield gauge(
             "kernel_audit_denials_recent",
-            _count_matches(lines, _DENIAL_PATTERNS),
+            count_matches(lines, _DENIAL_PATTERNS),
             labels=labels,
             help_text=_HELP_DENIALS,
         )
