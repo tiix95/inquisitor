@@ -11,8 +11,13 @@ ignore-paths = ["^build/.*$", "^\\.venv/.*$"]
 max-line-length = 100
 
 [tool.pylint."messages control"]
+# too-few-public-methods and too-many-instance-attributes are the two halves
+# of the same complaint about a dataclass: this codebase carries structured
+# data in frozen dataclasses rather than in dicts, so a record of fifteen
+# counters is the intended shape, not a class that grew too many fields.
 disable = [
     "too-few-public-methods",
+    "too-many-instance-attributes",
     "too-many-return-statements",
     "too-many-branches",
     "too-many-locals",
